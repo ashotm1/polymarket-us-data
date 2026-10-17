@@ -1,6 +1,7 @@
 # Credentials. POLYMARKET_KEY_ID / POLYMARKET_SECRET_KEY live here.
 .env
 .env.*
+!.env.example
 
 # Raw activity dumps: 325 MB across three files, and two of them are over
 # GitHub's 100 MB hard limit so they cannot be pushed without LFS. They are
@@ -11,3 +12,7 @@ polymarket_activities.backup.json
 
 __pycache__/
 *.pyc
+
+# All data lives in its own local-only repo inside data/ (no remote), so
+# trading records and downloads never reach this repo's remote.
+data/
