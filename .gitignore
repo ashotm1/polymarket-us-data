@@ -19,3 +19,9 @@ data/
 
 # Project virtual environment (see requirements.txt).
 .venv/
+
+# Editor settings: personal, not part of the project.
+.vscode/
+
+# kelly/size.py appends every sizing call here: personal betting notes.
+kelly/forecast_log.csv
