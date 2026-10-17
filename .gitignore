@@ -16,3 +16,6 @@ __pycache__/
 # All data lives in its own local-only repo inside data/ (no remote), so
 # trading records and downloads never reach this repo's remote.
 data/
+
+# Project virtual environment (see requirements.txt).
+.venv/
