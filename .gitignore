@@ -1,0 +1,13 @@
+# Credentials. POLYMARKET_KEY_ID / POLYMARKET_SECRET_KEY live here.
+.env
+.env.*
+
+# Raw activity dumps: 325 MB across three files, and two of them are over
+# GitHub's 100 MB hard limit so they cannot be pushed without LFS. They are
+# re-fetchable with fetch_trades.py, so they are inputs, not source.
+activities_desc.json
+polymarket_activities.json
+polymarket_activities.backup.json
+
+__pycache__/
+*.pyc
