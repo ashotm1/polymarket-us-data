@@ -22,6 +22,14 @@ data/
 
 # Editor settings: personal, not part of the project.
 .vscode/
+.claude/settings.local.json
 
 # kelly/size.py appends every sizing call here: personal betting notes.
 kelly/forecast_log.csv
+
+# The runner's own settings (limits, strategy); trader/trader.example.toml is the template.
+trader/trader.toml
+
+# Type-checker and test caches.
+.mypy_cache/
+.pytest_cache/

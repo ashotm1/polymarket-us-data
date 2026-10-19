@@ -1,0 +1,10 @@
+# Tool settings only; the project is not packaged.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.mypy]
+strict = true
+ignore_missing_imports = true
+files = ["trader"]
