@@ -7,4 +7,4 @@ pythonpath = ["."]
 [tool.mypy]
 strict = true
 ignore_missing_imports = true
-files = ["trader"]
+files = ["trader", "polymarket", "runtime", "recorder/storage.py"]

@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Record the live websocket stream for every in-scope match, as sent.
+
+    .venv/Scripts/python.exe -m recorder.ws
+
+Scope: every market (all bet types, not just match winners) on tennis, table
+tennis and esports matches, from 30 minutes before the scheduled start until
+it closes. Sport comes from the league in the slug (<type>-<league>-...),
+looked up in data/derived/league_stats.csv, or, for leagues too new to be in
+it, from sportsMarketType naming the sport.
+
+- Every 10 minutes the open market list is paged through to find matches that
+  are live or about to start. The list ignores filters and ordering, so the
+  whole list is read each time (~84k markets, 1-2 minutes), in a thread so
+  the streams keep being read meanwhile.
+- Connections to /v1/ws/markets need the API key from .env. The subscriptions
+  are kept by the pool the runner uses too (polymarket/wspool.py): batches of up
+  to 100 markets, each a MARKET_DATA (full L2 book, resent in full on every
+  change; it also carries best bid/ask, last trade and stats, so the lite
+  stream is not needed) and TRADE (every fill; the book only shows the last
+  one) subscription pair, at most 4 pairs per connection because the server
+  refuses the 11th subscription (found 2026-10-17; not in the docs). Here a
+  connection is closed once every market on it has closed; nothing is
+  unsubscribed before that.
+- Output: data/raw/ws/<channel>/<UTC date>/<UTC hour>.jsonl.gz, with channel
+  book (MARKET_DATA), trades (TRADE) or other (errors and anything else), one
+  line per message: {"recv": <arrival, unix s>, "msg": <the server's message,
+  untouched>}. Split by channel so trades (small) can be read without
+  decompressing books (~95% of the bytes). Files written before 2026-10-17
+  20:00 EDT mix all channels in data/raw/ws/<UTC date>/<UTC hour>.jsonl.gz.
+  Buffered and appended once a minute as its own gzip member (storage.py
+  HourlyGzip), so a crash loses at most a minute. Files go by write time, so
+  an hour's file can start with up to a minute of the previous hour; every
+  line keeps its own times. Gzip shrinks these ~11x (~200 MB per busy hour).
+  ws_to_parquet.py turns finished hours into Parquet tables for analysis.
+- Logs in data/raw/ws/logs/: record-<local date>.log has everything: STATUS
+  every minute (including how many subscribed markets have sent data) and
+  REFRESH every pass. problems.log has only what needs attention: NODATA (a
+  market subscribed over two minutes ago has sent nothing, i.e. the server
+  ignored the subscription), SUBERROR (the server refused one), RECONNECT,
+  STALL, NEWTYPE (a message kind not seen before), ERROR, START and STOP.
+  Coverage is tracked here because rescanning the saved files to check it
+  means decompressing gigabytes. Keys are never logged.
+- A dropped connection's markets are resubscribed on a fresh connection;
+  failed subscriptions are retried with backoff (5 s doubling, capped at 1
+  minute; the drops seen so far were the laptop's network, not the server).
+  If nothing arrives on any connection for two minutes, all of them are
+  reopened.
+- The subscribed list is saved to subscribed.json, so a restart subscribes
+  straight away instead of waiting for the first market-list pass.
+- If the recorder crashes it logs ERROR and STOP and starts again 30 s later.
+  A lock file (recorder.lock) makes a second copy exit at once.
+- To run it in the background with no window, independent of any terminal
+  or editor, use recorder/run_ws.pyw; recorder/install_startup.ps1 adds a
+  Startup shortcut so it also starts at login.
+"""
+import asyncio
+import csv
+import json
+import os
+import time
+import urllib.request
+
+from polymarket import GATEWAY
+from polymarket.isotime import iso_time
+from polymarket.wspool import MarketPool, Settings
+from runtime import ROOT
+from runtime.logfile import LogFile
+from runtime.process import keep_running, load_env, single_instance
+
+from .storage import HourlyGzip
+
+OUT =os.path.join(ROOT, "data", "raw", "ws")
+LOGS = os.path.join(OUT, "logs")
+STATE = os.path.join(OUT, "subscribed.json")
+CHANNELS = {"SUBSCRIPTION_TYPE_MARKET_DATA": "book", "SUBSCRIPTION_TYPE_TRADE": "trades"}
+ROUTINE = ("STATUS", "REFRESH")   # everything else also goes to problems.log
+SPORTS = ("tennis", "table tennis", "esports")
+LEAD = 30 * 60        # subscribe this long before the scheduled start
+REFRESH = 600         # seconds between market-list refreshes
+FLUSH = 60            # seconds between writes (and STATUS lines)
+SILENT = 120          # reopen everything if nothing arrives for this long
+# the library's connection defaults (pings every 20 s, 1 MiB messages) but 30 s to open; batches stay
+# subscribed until their connection closes
+SETTINGS = Settings(ws={"open_timeout": 30, "ping_interval": 20, "ping_timeout": 20, "max_size": 2 ** 20},
+                    backoff=5, max_backoff=60, unsubscribe=False)
+
+log = LogFile(LOGS, "record", ROUTINE).write
+
+
+def load_leagues():
+    with open(os.path.join(ROOT, "data", "derived", "league_stats.csv"), encoding="utf-8") as f:
+        return {r["league"] for r in csv.DictReader(f) if r["sport"] in SPORTS}
+
+
+def in_scope(m, leagues):
+    parts = m.get("slug", "").split("-")
+    smt = (m.get("sportsMarketType") or "").lower()
+    return len(parts) > 1 and (parts[1] in leagues or any(w in smt for w in ("tennis", "esports")))
+
+
+def find_markets(leagues):
+    """Open in-scope markets whose start is at most LEAD seconds away."""
+    now = time.time()
+    found, off, empty = set(), 0, 0
+    while empty < 3:   # an empty page can appear mid-list, so stop after three
+        req = urllib.request.Request(f"{GATEWAY}/v1/markets?closed=false&limit=500&offset={off}",
+                                     headers={"User-Agent": "kelly-table-share"})
+        for attempt in range(5):
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    ms = json.load(r).get("markets", [])
+                break
+            except Exception:
+                time.sleep(2 ** attempt)
+        else:
+            raise RuntimeError(f"market list page {off} failed 5 times")
+        empty = 0 if ms else empty + 1
+        off += 500
+        for m in ms:
+            s, gs = m.get("slug", ""), m.get("gameStartTime")
+            if gs and in_scope(m, leagues) and iso_time(gs) - now <= LEAD:
+                found.add(s)
+        time.sleep(0.1)
+    return found
+
+
+class Recorder:
+    def __init__(self):
+        self.pool = MarketPool(self.on_message, SETTINGS, on_subscribed=self.on_subscribed,
+                               on_lost=self.on_lost, on_error=self.on_error)
+        self.out = {c: HourlyGzip(os.path.join(OUT, c)) for c in ("book", "trades", "other")}
+        self.kinds = set()
+        self.count = {}
+        self.last_msg = time.time()
+        self.leagues = load_leagues()
+        self.heard = set()        # markets that have sent at least one message
+        self.since = {}           # slug -> when it was subscribed
+        self.flagged = set()      # silent markets already reported
+
+    def flush(self):
+        for f in self.out.values():
+            f.flush()
+
+    def on_message(self, c, raw, now):
+        self.last_msg = now
+        try:
+            m = json.loads(raw)
+        except ValueError:
+            m = {}
+        if "error" in m:
+            kind = "error"
+            log("SUBERROR", f"conn {c.id}: {raw[:300]}")
+        else:
+            kind = m.get("subscriptionType") or next(iter(m), "unparsable")
+            for v in m.values():
+                if isinstance(v, dict) and "marketSlug" in v:
+                    self.heard.add(v["marketSlug"])
+        self.out[CHANNELS.get(kind, "other")].add(f'{{"recv":{now:.3f},"msg":{raw}}}\n')
+        self.count[kind] = self.count.get(kind, 0) + 1
+        if kind not in self.kinds:
+            self.kinds.add(kind)
+            if kind not in ("SUBSCRIPTION_TYPE_MARKET_DATA", "SUBSCRIPTION_TYPE_TRADE", "error"):
+                log("NEWTYPE", f"{kind}: {raw[:300]}")
+
+    def on_subscribed(self, c, slugs):
+        now = time.time()
+        for s in slugs:
+            self.since.setdefault(s, now)
+
+    def on_lost(self, c, reason):
+        log("RECONNECT", f"conn {c.id} {reason}, resubscribing its {len(c.markets)} markets")
+
+    def on_error(self, e, backoff):
+        log("RECONNECT", f"could not subscribe ({type(e).__name__}: {str(e)[:150]}), "
+                         f"{len(self.pool.missing())} markets waiting, retry in {backoff:.0f}s")
+
+    def save_state(self):
+        with open(STATE, "w") as f:
+            json.dump({"saved": time.time(), "markets": sorted(self.pool.wanted)}, f)
+
+    async def refresher(self):
+        while True:
+            t0 = time.time()
+            try:
+                found = await asyncio.to_thread(find_markets, self.leagues)
+            except Exception as e:
+                log("ERROR", f"market list: {type(e).__name__}: {e}"[:500])
+                await asyncio.sleep(60)
+                continue
+            gone = self.pool.wanted - found
+            new = len(found - self.pool.subscribed())
+            self.pool.watch(found)
+            await self.pool.sync()      # closes connections whose markets have all closed, subscribes the new
+            self.save_state()
+            log("REFRESH", f"{len(found)} in scope ({new} new, {len(gone)} closed) in {time.time() - t0:.0f}s, "
+                           f"{len(self.pool.conns)} connections")
+            await asyncio.sleep(max(0, REFRESH - (time.time() - t0)))
+
+    async def status(self):
+        while True:
+            await asyncio.sleep(FLUSH)
+            self.flush()
+            now = time.time()
+            quiet = now - self.last_msg
+            subscribed, waiting = self.pool.subscribed(), self.pool.missing()
+            log("STATUS", f"{len(subscribed)} markets on {len(self.pool.conns)} connections"
+                          f"{f', {len(waiting)} waiting' if waiting else ''}, "
+                          f"{len(subscribed & self.heard)} have sent data, last minute {self.count}, "
+                          f"{sum(f.bytes for f in self.out.values()) / 1e6:.1f} MB raw written, "
+                          f"last message {quiet:.0f}s ago")
+            # every subscription answers with an opening snapshot within seconds, so silence
+            # after two minutes means the server ignored it (as with the subscription cap)
+            silent = sorted(s for s in subscribed - self.heard - self.flagged if now - self.since.get(s, now) > 120)
+            self.flagged |= set(silent)   # report each market once
+            if silent:
+                log("NODATA", f"{len(silent)} markets subscribed over 2 min ago have sent nothing, e.g. {silent[:3]}")
+            self.count = {}
+            if self.pool.conns and quiet > SILENT:
+                log("STALL", f"no message for {quiet:.0f}s, reopening {len(self.pool.conns)} connections")
+                await self.pool.reopen()      # each reader sees the close and the pool resubscribes its markets
+                self.last_msg = time.time()
+
+    async def run(self):
+        try:
+            load_env()
+            log("START", f"pid {os.getpid()}, writing to {OUT}")
+            if os.path.exists(STATE):
+                with open(STATE) as f:
+                    s = json.load(f)
+                if time.time() - s["saved"] < 2 * REFRESH:
+                    self.pool.watch(set(s["markets"]))
+                    log("START", f"resubscribing {len(self.pool.wanted)} markets saved "
+                                 f"{time.time() - s['saved']:.0f}s ago")
+            if self.pool.wanted:
+                await self.pool.sync()
+            await asyncio.gather(self.refresher(), self.status(), self.pool.run())
+        finally:
+            self.flush()
+
+
+def main():
+    """Run until stopped; after a crash, log it and start again 30 s later."""
+    os.makedirs(OUT, exist_ok=True)
+    lock = single_instance(os.path.join(OUT, "recorder.lock"))
+    if lock is None:
+        log("START", f"pid {os.getpid()}: another recorder is already running, exiting")
+        return
+    keep_running(lambda: asyncio.run(Recorder().run()),
+                 crashed=lambda tb: log("ERROR", "recorder crashed, restarting in 30 s: " + tb),
+                 stopped=lambda: log("STOP", "recorder stopped"))
+
+
+if __name__ == "__main__":
+    main()
