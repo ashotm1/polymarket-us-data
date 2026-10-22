@@ -1,8 +1,11 @@
 """Fetch 1-minute price history for match-winner markets into data/raw/price_history.
 
-Which markets: aec- (match winner) markets in data/derived/markets.csv for
-tennis, table tennis and esports, esports limited to cs2 and valorant (build
-that table first with build_markets_table.py). Tennis first, newest first within each sport.
+Which markets: match winners in data/derived/markets.csv for tennis, table
+tennis, esports and efootball (the app's eSoccer), esports limited to cs2 and
+valorant (build that table first with build_markets_table.py). A match winner
+is the aec- market, except in efootball, where a match is 3-way and has three
+atc- markets (each team, and the draw), all fetched. Tennis first, newest first
+within each sport.
 
 Window: one call per market, covering its whole life, from an hour before it
 was listed to five minutes after it closed. The docs say custom ranges are
@@ -62,8 +65,9 @@ URL = (GATEWAY + "/v1/price-history?symbol={slug}"
 OUT = data(os.path.join("raw", "price_history"))
 INDEX = os.path.join(OUT, "index.csv")
 MARKETS = data(os.path.join("derived", "markets.csv"))
-SPORTS = ["tennis", "table tennis", "esports"]
+SPORTS = ["tennis", "table tennis", "esports", "efootball"]
 ESPORTS_LEAGUES = {"cs2", "valorant"}
+MATCH_WINNER = {"efootball": "atc"}      # bet type of a sport's match winner markets; aec otherwise
 BEFORE = 3600          # margin before the listing
 AFTER = 300            # margin after the close
 MAX_RPS = 18.0         # documented public limit is 20 req/s per IP
@@ -160,7 +164,8 @@ def load_markets(sports):
                 reached[r["slug"]] = int(r["end_ts"]) if r["status"] in FINAL else 0
     with open(MARKETS, encoding="utf-8") as f:
         for r in csv.DictReader(f):
-            if r["bet_type"] != "aec" or r["sport"] not in sports or not r["game_start"] or not r["closed_at"]:
+            if (r["sport"] not in sports or r["bet_type"] != MATCH_WINNER.get(r["sport"], "aec")
+                    or not r["game_start"] or not r["closed_at"]):
                 continue
             if r["sport"] == "esports" and r["league"] not in ESPORTS_LEAGUES:
                 continue

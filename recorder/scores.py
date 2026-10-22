@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record live scores for tennis, table tennis and esports, as Polymarket shows them.
+"""Record live scores for tennis, table tennis, esports and efootball (eSoccer), as Polymarket shows them.
 
     .venv/Scripts/python.exe -m recorder.scores
 
@@ -55,7 +55,7 @@ from .storage import HourlyGzip
 
 OUT =os.path.join(ROOT, "data", "raw", "scores")
 LOGS = os.path.join(OUT, "logs")
-SPORTS = ("tennis", "table-tennis", "esports")
+SPORTS = ("tennis", "table-tennis", "esports", "efootball")
 POLL = 2              # seconds between polls of each sport's list
 FLUSH = 60            # seconds between writes (and STATUS lines)
 FINAL_AFTER = 60      # fetch an event's final state this long after it leaves the list (cache is 30 s)

@@ -4,10 +4,10 @@
     .venv/Scripts/python.exe -m recorder.ws
 
 Scope: every market (all bet types, not just match winners) on tennis, table
-tennis and esports matches, from 30 minutes before the scheduled start until
-it closes. Sport comes from the league in the slug (<type>-<league>-...),
-looked up in data/derived/league_stats.csv, or, for leagues too new to be in
-it, from sportsMarketType naming the sport.
+tennis, esports and efootball (the app's eSoccer) matches, from 30 minutes
+before the scheduled start until it closes. Sport comes from the league in the
+slug (<type>-<league>-...), looked up in data/derived/league_stats.csv, or, for
+leagues too new to be in it, from sportsMarketType naming the sport.
 
 - Every 10 minutes the open market list is paged through to find matches that
   are live or about to start. The list ignores filters and ordering, so the
@@ -75,8 +75,8 @@ LOGS = os.path.join(OUT, "logs")
 STATE = os.path.join(OUT, "subscribed.json")
 CHANNELS = {"SUBSCRIPTION_TYPE_MARKET_DATA": "book", "SUBSCRIPTION_TYPE_TRADE": "trades"}
 ROUTINE = ("STATUS", "REFRESH")   # everything else also goes to problems.log
-SPORTS = ("tennis", "table tennis", "esports")
-LEAD = 30 * 60        # subscribe this long before the scheduled start
+SPORTS = ("tennis", "table tennis", "esports", "efootball")
+LEAD = 30 * 60       # subscribe this long before the scheduled start
 REFRESH = 600         # seconds between market-list refreshes
 FLUSH = 60            # seconds between writes (and STATUS lines)
 SILENT = 120          # reopen everything if nothing arrives for this long
@@ -96,7 +96,7 @@ def load_leagues():
 def in_scope(m, leagues):
     parts = m.get("slug", "").split("-")
     smt = (m.get("sportsMarketType") or "").lower()
-    return len(parts) > 1 and (parts[1] in leagues or any(w in smt for w in ("tennis", "esports")))
+    return len(parts) > 1 and (parts[1] in leagues or any(w in smt for w in ("tennis", "esports", "efootball")))
 
 
 def find_markets(leagues):
