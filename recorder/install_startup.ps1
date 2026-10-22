@@ -1,12 +1,13 @@
-# Adds (or with -Remove, removes) Startup-folder shortcuts that run the websocket recorder and the score
-# recorder at login, without a console.
+# Adds (or with -Remove, removes) Startup-folder shortcuts that run the websocket recorder, the score
+# recorder and the hourly Parquet build at login, without a console.
 param([switch]$Remove)
 
 $project = Split-Path -Parent $PSScriptRoot
 $startup = [Environment]::GetFolderPath('Startup')
 $apps = @(
     @{ Name = 'Polymarket WS Recorder'; Script = 'recorder\run_ws.pyw'; Description = 'Polymarket websocket recorder' },
-    @{ Name = 'Polymarket Score Recorder'; Script = 'recorder\run_scores.pyw'; Description = 'Polymarket live score recorder' }
+    @{ Name = 'Polymarket Score Recorder'; Script = 'recorder\run_scores.pyw'; Description = 'Polymarket live score recorder' },
+    @{ Name = 'Polymarket Parquet Builder'; Script = 'recorder\run_parquet.pyw'; Description = 'Builds Parquet tables from the websocket recording every hour' }
 )
 
 if ($Remove) {

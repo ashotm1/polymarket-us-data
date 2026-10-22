@@ -3,6 +3,15 @@
 
     .venv/Scripts/python.exe -m recorder.ws_to_parquet            all finished hours not yet built
     .venv/Scripts/python.exe -m recorder.ws_to_parquet --rebuild  rebuild everything
+    .venv/Scripts/python.exe -m recorder.ws_to_parquet --watch    keep building, every hour
+
+--watch runs until stopped, normally windowless from recorder/run_parquet.pyw and
+its Startup shortcut: it builds every finished hour not yet built, then again
+five minutes after each UTC hour turns (by then the old hour's last minute has
+been written), one hour at a time in its own process, so a failure here never
+touches the recorders. An hour that fails is logged and left for the next
+start. Logs: data/derived/ws/logs/build-<local date>.log, problems in
+problems.log there.
 
 The recorder (ws.py) keeps the server's messages untouched in
 data/raw/ws/; that stays the original. This builds two tables per UTC hour in
@@ -26,7 +35,25 @@ written (the current UTC hour) are skipped.
 
 Reads both raw layouts: data/raw/ws/<channel>/<date>/<hour>.jsonl.gz and the
 first day's mixed data/raw/ws/<date>/<hour>.jsonl.gz.
+
+Parsing happens in Arrow's C++ code, not in Python. Each gzip member (one
+minute of the recorder's output) is decompressed and handed to
+pyarrow.json.read_json with an explicit schema of only the fields the tables
+use, so the multi-threaded C++ reader builds columns directly; price and size
+strings become floats, times become microseconds, and the level lists are
+rebuilt from flat arrays, all with Arrow compute kernels. Done line by line in
+Python (json.loads, then a float() per price level) the same hour took ~45 s
+on its own, ~42% of it in the per-level conversion and ~34% in json.loads;
+this way it takes ~18 s, with decompression (~5 s, zlib) the floor. Eight busy
+hours with 4 workers: ~262 s before, 113 s after (2026-10-22). The output was
+checked identical, row by row and column by column, on three hours (one of the
+first day's mixed layout). A member the C++ reader refuses (a malformed line)
+goes through the old per-line path, which skips and counts bad lines, so the
+tables are the same either way.
 """
+# pyarrow.compute creates its functions (pc.if_else, pc.cast, ...) at import time, so static checkers
+# cannot see them
+# pyright: reportAttributeAccessIssue=false
 import argparse
 import glob
 import json
@@ -38,15 +65,21 @@ from datetime import datetime, timezone
 from multiprocessing import Pool
 
 import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.json as pj
 import pyarrow.parquet as pq
 
 from polymarket.isotime import iso_micros
 from runtime import ROOT
+from runtime.logfile import LogFile
+from runtime.process import keep_running, single_instance
 
 RAW = os.path.join(ROOT, "data", "raw", "ws")
 OUT = os.path.join(ROOT, "data", "derived", "ws")
-BATCH = 10_000      # rows per write; full-depth lists make rows heavy, and RAM is tight
-WORKERS = 4         # each holds one batch; 8 would crowd the laptop's ~2.4 GB free
+LOGS = os.path.join(OUT, "logs")
+EVERY, AFTER = 3600, 5 * 60   # --watch: build once an hour, this long after the UTC hour turns
+BATCH = 10_000      # rows per write on the per-line path; full-depth lists make rows heavy, and RAM is tight
+WORKERS = 4         # each holds an hour's gzip and one parsed minute; 8 would crowd the laptop's free RAM
 
 # UTC microseconds, untagged: tagged times need the tzdata package on Windows to read, and
 # Python datetimes cannot hold nanoseconds; sub-microsecond order is not meaningful here anyway
@@ -65,6 +98,28 @@ BOOK = pa.schema([
     ("last_trade_px", F), ("last_trade_qty", F), ("shares_traded", F), ("notional_traded", F),
     ("open_interest", F), ("current_px", F),
 ])
+
+# what read_json parses out of each raw line; any other field is skipped
+S = pa.string()
+VALUE = pa.struct([("value", S)])
+LEVELS = pa.list_(pa.struct([("px", VALUE), ("qty", S)]))
+PARTY = pa.struct([("side", S), ("intent", S)])
+RAW_LINE = pa.schema([
+    ("recv", F),
+    ("msg", pa.struct([
+        ("marketData", pa.struct([
+            ("marketSlug", S), ("state", S), ("transactTime", S), ("bids", LEVELS), ("offers", LEVELS),
+            ("stats", pa.struct([("lastTradePx", VALUE), ("lastTradeQty", S), ("sharesTraded", S),
+                                 ("notionalTraded", VALUE), ("openInterest", S), ("currentPx", VALUE)]))])),
+        ("trade", pa.struct([
+            ("marketSlug", S), ("price", VALUE), ("quantity", VALUE), ("tradeTime", S), ("id", S),
+            ("state", S), ("maker", PARTY), ("taker", PARTY)])),
+    ])),
+])
+READ = pj.ReadOptions(use_threads=True, block_size=8 << 20)
+PARSE = pj.ParseOptions(explicit_schema=RAW_LINE, unexpected_field_behavior="ignore")
+NO_TEXT, NO_NUMBER = pa.scalar(None, S), pa.scalar(None, F)
+ENUM_PREFIX = "^(ORDER_SIDE_|ORDER_INTENT_)"
 
 
 def px(d):
@@ -98,26 +153,123 @@ def book_row(recv, d):
             "open_interest": px(s.get("openInterest")), "current_px": px(s.get("currentPx"))}
 
 
-def lines(path):
-    """Yield lines of a multi-member gzip file; a member cut off mid-write ends the file."""
+def field(a, *path):
+    for name in path:
+        a = pc.struct_field(a, name)
+    return a
+
+
+def number(a):
+    """Strings to floats; "" and missing values become null, as px() does."""
+    return pc.cast(pc.if_else(pc.equal(a, ""), NO_TEXT, a), F)
+
+
+def enum(a, prefix):
+    """Strip an enum prefix; "" becomes null, as short() and the state columns of the row functions do."""
+    a = pc.replace_substring_regex(a, prefix, "")
+    return pc.if_else(pc.equal(a, ""), NO_TEXT, a)
+
+
+def micros(a):
+    """ISO times to UTC microseconds with the nanoseconds cut off, as iso_micros does."""
+    a = pc.if_else(pc.equal(a, ""), NO_TEXT, a)
+    ns = pc.cast(pc.cast(a, pa.timestamp("ns", tz="UTC")), pa.int64())
+    return pc.cast(pc.divide(ns, 1000), TS)
+
+
+def levels(lists):
+    """Book levels to (prices, sizes, best price, best size); a missing side is an empty list."""
+    lengths = pc.fill_null(pc.list_value_length(lists), 0)
+    offsets = pa.concat_arrays([pa.array([0], pa.int32()), pc.cast(pc.cumulative_sum(lengths), pa.int32())])
+    flat = pc.list_flatten(lists)
+    prices, sizes = number(field(flat, "px", "value")), number(field(flat, "qty"))
+    has = pc.greater(lengths, 0)
+
+    def best(values):
+        if len(values) == 0:
+            return pa.nulls(len(lists), F)
+        return pc.if_else(has, pc.take(values, pc.if_else(has, offsets.slice(0, len(lists)), 0)), NO_NUMBER)
+
+    return (pa.ListArray.from_arrays(offsets, prices), pa.ListArray.from_arrays(offsets, sizes),
+            best(prices), best(sizes))
+
+
+def book_table(t):
+    """The book rows of a parsed chunk, as book_row would make them."""
+    recv, d = t["recv"].combine_chunks(), field(t["msg"].combine_chunks(), "marketData")
+    s = field(d, "stats")
+    bid_px, bid_sz, best_bid, bid_qty = levels(field(d, "bids"))
+    ask_px, ask_sz, best_ask, ask_qty = levels(field(d, "offers"))
+    cols = {"recv": recv, "time": micros(field(d, "transactTime")), "slug": field(d, "marketSlug"),
+            "state": enum(field(d, "state"), "^MARKET_STATE_"),
+            "best_bid": best_bid, "best_ask": best_ask, "bid_qty": bid_qty, "ask_qty": ask_qty,
+            "bid_px": bid_px, "bid_sz": bid_sz, "ask_px": ask_px, "ask_sz": ask_sz,
+            "last_trade_px": number(field(s, "lastTradePx", "value")),
+            "last_trade_qty": number(field(s, "lastTradeQty")),
+            "shares_traded": number(field(s, "sharesTraded")),
+            "notional_traded": number(field(s, "notionalTraded", "value")),
+            "open_interest": number(field(s, "openInterest")),
+            "current_px": number(field(s, "currentPx", "value"))}
+    return pa.table([cols[f.name].cast(f.type) for f in BOOK], schema=BOOK)
+
+
+def trade_table(t):
+    """The trade rows of a parsed chunk, as trade_row would make them."""
+    recv, d = t["recv"].combine_chunks(), field(t["msg"].combine_chunks(), "trade")
+    cols = {"recv": recv, "time": micros(field(d, "tradeTime")), "slug": field(d, "marketSlug"),
+            "price": number(field(d, "price", "value")), "qty": number(field(d, "quantity", "value")),
+            "id": field(d, "id"), "state": enum(field(d, "state"), "^TRADE_STATE_"),
+            "maker_side": enum(field(d, "maker", "side"), ENUM_PREFIX),
+            "maker_intent": enum(field(d, "maker", "intent"), ENUM_PREFIX),
+            "taker_side": enum(field(d, "taker", "side"), ENUM_PREFIX),
+            "taker_intent": enum(field(d, "taker", "intent"), ENUM_PREFIX)}
+    return pa.table([cols[f.name].cast(f.type) for f in TRADES], schema=TRADES)
+
+
+def chunks(path):
+    """(bytes, cut_off) for each gzip member of a file, whole lines only, then the unfinished last
+    line if the file was cut off mid-write; a member that does not decompress ends the file."""
     raw = open(path, "rb").read()
     rest = b""
     while raw:
         d = zlib.decompressobj(31)
         try:
-            chunk = d.decompress(raw)
+            data = d.decompress(raw)
         except zlib.error:
             break
         raw = d.unused_data
-        chunk = rest + chunk
-        *full, rest = chunk.split(b"\n")
-        yield from full
+        data = rest + data
+        cut = data.rfind(b"\n") + 1
+        data, rest = data[:cut], data[cut:]
+        if data:
+            yield data, False
     if rest:
-        yield rest
+        yield rest, True
+
+
+def per_line(data, sinks):
+    """The Python path, line by line, for what the C++ reader refuses. Returns the bad lines."""
+    lines = data.split(b"\n")
+    if data.endswith(b"\n"):
+        lines.pop()
+    bad = 0
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            bad += 1
+            continue
+        m = r["msg"]
+        if "trade" in m:
+            sinks["trades"].add(trade_row(r["recv"], m["trade"]))
+        elif "marketData" in m:
+            sinks["book"].add(book_row(r["recv"], m["marketData"]))
+    return bad
 
 
 class Sink:
-    """Writes rows in batches to a temp file, renamed into place when complete."""
+    """Writes to a temp file, renamed into place when complete: whole tables from the C++ path, rows
+    from the per-line path in batches, in the raw order."""
     def __init__(self, path, schema):
         self.path, self.schema, self.rows, self.writer, self.n = path, schema, [], None, 0
 
@@ -126,21 +278,30 @@ class Sink:
         if len(self.rows) >= BATCH:
             self.flush()
 
+    def add_table(self, table):
+        self.flush()
+        self.write(table)
+
     def flush(self):
-        if not self.rows:
-            return
+        rows, self.rows = self.rows, []
+        self.write(pa.Table.from_pylist(rows, schema=self.schema))
+
+    def open(self):
         if self.writer is None:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             self.writer = pq.ParquetWriter(self.path + ".tmp", self.schema, compression="zstd")
-        self.writer.write_table(pa.Table.from_pylist(self.rows, schema=self.schema))
-        self.n += len(self.rows)
-        self.rows = []
+        return self.writer
+
+    def write(self, table):
+        if table.num_rows:
+            self.open().write_table(table)
+            self.n += table.num_rows
 
     def close(self):
+        """An hour with no rows still gets a file (empty, with the schema), so it counts as built."""
         self.flush()
-        if self.writer:
-            self.writer.close()
-            os.replace(self.path + ".tmp", self.path)
+        self.open().close()
+        os.replace(self.path + ".tmp", self.path)
         return self.n
 
 
@@ -150,21 +311,25 @@ def build(hour):
     t0 = time.time()
     sinks = {"trades": Sink(os.path.join(OUT, "trades", date, f"{hh}.parquet"), TRADES),
              "book": Sink(os.path.join(OUT, "book", date, f"{hh}.parquet"), BOOK)}
-    bad = 0
+    bad = slow = 0
     for f in files:
-        for line in lines(f):
-            try:
-                r = json.loads(line)
-            except ValueError:
-                bad += 1
-                continue
-            m = r["msg"]
-            if "trade" in m:
-                sinks["trades"].add(trade_row(r["recv"], m["trade"]))
-            elif "marketData" in m:
-                sinks["book"].add(book_row(r["recv"], m["marketData"]))
+        for data, cut_off in chunks(f):
+            if not cut_off:
+                try:
+                    t = pj.read_json(pa.BufferReader(data), read_options=READ, parse_options=PARSE)
+                    is_trade = pc.is_valid(field(t["msg"], "trade"))
+                    is_book = pc.and_(pc.is_valid(field(t["msg"], "marketData")), pc.invert(is_trade))
+                    trades, book = trade_table(t.filter(is_trade)), book_table(t.filter(is_book))
+                except pa.ArrowException:
+                    slow += 1
+                else:
+                    sinks["trades"].add_table(trades)
+                    sinks["book"].add_table(book)
+                    continue
+            bad += per_line(data, sinks)
     n = {k: s.close() for k, s in sinks.items()}
-    return f"{date} {hh}: {n['book']:>7} book, {n['trades']:>5} trades, {bad} bad lines, {time.time() - t0:.0f}s"
+    return (f"{date} {hh}: {n['book']:>7} book, {n['trades']:>5} trades, {bad} bad lines, "
+            + (f"{slow} minutes line by line, " if slow else "") + f"{time.time() - t0:.0f}s")
 
 
 def hours(rebuild):
@@ -188,10 +353,49 @@ def hours(rebuild):
     return todo
 
 
+def next_run(now):
+    """Unix time of the next build in --watch: AFTER past the next UTC hour."""
+    return (now - AFTER) // EVERY * EVERY + EVERY + AFTER
+
+
+def watch():
+    """Build every finished hour not yet built, then again each hour, until stopped."""
+    log = LogFile(LOGS, "build", ("BUILT",)).write
+    os.makedirs(OUT, exist_ok=True)
+    lock = single_instance(os.path.join(OUT, "build.lock"))
+    if lock is None:
+        log("START", f"pid {os.getpid()}: another Parquet builder is already running, exiting")
+        return
+    failed = set()            # hours that raised; tried again only after a restart
+
+    def run():
+        log("START", f"pid {os.getpid()}, building into {OUT} every hour")
+        while True:
+            for h in hours(rebuild=False):
+                if (h[0], h[1]) in failed:
+                    continue
+                try:
+                    log("BUILT", build(h))
+                except Exception as e:
+                    failed.add((h[0], h[1]))
+                    log("ERROR", f"{h[0]} {h[1]}: {type(e).__name__}: {str(e)[:300]}; skipped until restart")
+            pa.default_memory_pool().release_unused()
+            nxt = next_run(time.time())
+            while time.time() < nxt:       # short sleeps, so a laptop sleep or a clock jump is caught up on
+                time.sleep(min(60.0, max(1.0, nxt - time.time())))
+
+    keep_running(run, crashed=lambda tb: log("ERROR", "Parquet builder crashed, restarting in 30 s: " + tb),
+                 stopped=lambda: log("STOP", "Parquet builder stopped"))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--rebuild", action="store_true", help="rebuild hours that are already built")
+    ap.add_argument("--watch", action="store_true", help="keep building: every finished hour, then each hour")
     args = ap.parse_args()
+    if args.watch:
+        watch()
+        return
     todo = hours(args.rebuild)
     print(f"{len(todo)} hours to build into {OUT}", flush=True)
     t0 = time.time()
