@@ -7,6 +7,11 @@ is the aec- market, except in efootball, where a match is 3-way and has three
 atc- markets (each team, and the draw), all fetched. Tennis first, newest first
 within each sport.
 
+Other sports (soccer, baseball, basketball, football, hockey, darts, cricket,
+pickleball, ufc, boxing, other; added 2026-10-23) take their full-game winners
+by sportsMarketType (FULL_GAME), never period, half, quarter, inning or
+regulation winners. --sport takes one or more sports.
+
 Window: one call per market, covering its whole life, from an hour before it
 was listed to five minutes after it closed. The docs say custom ranges are
 "intended for" up to 24 hours, but that is not enforced: one call returned
@@ -65,9 +70,23 @@ URL = (GATEWAY + "/v1/price-history?symbol={slug}"
 OUT = data(os.path.join("raw", "price_history"))
 INDEX = os.path.join(OUT, "index.csv")
 MARKETS = data(os.path.join("derived", "markets.csv"))
-SPORTS = ["tennis", "table tennis", "esports", "efootball"]
 ESPORTS_LEAGUES = {"cs2", "valorant"}
 MATCH_WINNER = {"efootball": "atc"}      # bet type of a sport's match winner markets; aec otherwise
+# Sports picked by market type instead: their full-game (match) winners only
+FULL_GAME = {
+    "soccer": {"soccer_team_full_time_winner"},
+    "baseball": {"baseball_team_full_game_winner", "moneyline"},
+    "basketball": {"basketball_team_full_game_winner", "moneyline"},
+    "football": {"football_team_full_game_winner", "moneyline"},
+    "hockey": {"hockey_team_full_game_winner", "moneyline"},
+    "darts": {"darts_match_winner"},
+    "cricket": {"cricket_match_winner"},
+    "pickleball": {"pickleball_match_winner", "moneyline"},
+    "ufc": {"ufc_fight_winner", "moneyline"},
+    "boxing": {"boxing_match_winner", "moneyline"},
+    "other": {"moneyline", "rugby_match_winner", "beach_volleyball_match_winner"},
+}
+SPORTS = ["tennis", "table tennis", "esports", "efootball", *FULL_GAME]
 BEFORE = 3600          # margin before the listing
 AFTER = 300            # margin after the close
 MAX_RPS = 18.0         # documented public limit is 20 req/s per IP
@@ -164,8 +183,12 @@ def load_markets(sports):
                 reached[r["slug"]] = int(r["end_ts"]) if r["status"] in FINAL else 0
     with open(MARKETS, encoding="utf-8") as f:
         for r in csv.DictReader(f):
-            if (r["sport"] not in sports or r["bet_type"] != MATCH_WINNER.get(r["sport"], "aec")
-                    or not r["game_start"] or not r["closed_at"]):
+            if r["sport"] not in sports or not r["game_start"] or not r["closed_at"]:
+                continue
+            if r["sport"] in FULL_GAME:
+                if r["sports_market_type"] not in FULL_GAME[r["sport"]]:
+                    continue
+            elif r["bet_type"] != MATCH_WINNER.get(r["sport"], "aec"):
                 continue
             if r["sport"] == "esports" and r["league"] not in ESPORTS_LEAGUES:
                 continue
@@ -303,14 +326,14 @@ class Run:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0)
-    ap.add_argument("--sport", choices=SPORTS)
+    ap.add_argument("--sport", choices=SPORTS, nargs="+", help="one or more sports (default: all)")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--rps", type=float, default=15.0)
     ap.add_argument("--every", type=int, default=60, help="seconds between status lines")
     args = ap.parse_args()
 
     os.makedirs(OUT, exist_ok=True)
-    sports = [args.sport] if args.sport else SPORTS
+    sports = args.sport or SPORTS
     todo, already, skipped = load_markets(sports)
     if args.limit:
         todo = todo[:args.limit]
