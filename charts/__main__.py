@@ -3,7 +3,8 @@
 Without flags: one random market that has minute history. Flags narrow the pick (sport, league, the
 UTC date of the scheduled start, or one slug) and choose the source (minute history, or the recorded
 websocket book and trades, which add the volume panel). Markets without data for the source are
-skipped until --n charts are made.
+skipped until --n charts are made. A chart opens on --pre hours before the start to the end of play
+(--hours after the start at most); the slider below it reaches the rest of the history.
 """
 import argparse
 import os
@@ -33,7 +34,10 @@ def main() -> None:
     ap.add_argument("--slug", help="one market")
     ap.add_argument("--source", choices=["minute", "ws"], default="minute")
     ap.add_argument("--n", type=int, default=1, help="how many charts (one page)")
-    ap.add_argument("--hours", type=float, default=6.0, help="websocket: how long after the start to show")
+    ap.add_argument("--pre", type=lambda s: None if s == "all" else float(s), default=1.0,
+                    help="hours before the start the chart opens on, or 'all' (websocket: also what is loaded)")
+    ap.add_argument("--hours", type=float, default=6.0,
+                    help="hours after the start the chart opens on at most (websocket: also what is loaded)")
     ap.add_argument("--no-open", action="store_true", help="write the page without opening it")
     args = ap.parse_args()
 
@@ -44,11 +48,12 @@ def main() -> None:
     figs, names = [], []
     for m in found:
         try:
+            span = draw.view(m, args.pre, args.hours)
             if args.source == "minute":
-                figs.append(draw.figure(m, sources.minute(m), source="minute history"))
+                figs.append(draw.figure(m, sources.minute(m), source="minute history", span=span))
             else:
-                book, trades = sources.ws(m, args.hours)
-                figs.append(draw.figure(m, book, trades, source="websocket"))
+                book, trades = sources.ws(m, args.hours, args.pre)
+                figs.append(draw.figure(m, book, trades, source="websocket", span=span))
         except LookupError as e:
             print(f"skipped: {e}")
             continue

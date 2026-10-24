@@ -11,6 +11,9 @@ recorder/ws_to_parquet.py): every book message (YES best bid and ask with their 
 (YES price, quantity, taker side), from 2026-10-17 10:00 UTC, for tennis, table tennis, esports and
 efootball. The book is kept at its last state in each second so a chart of hours stays light; every
 trade is kept. An hour with no file (laptop asleep, or not built yet) is shown as a gap.
+
+The minute history always loads whole (listing to settlement); the websocket loads from `pre` hours
+before the start (None: from the listing, or the recorder's first hour), one file per hour.
 """
 import gzip
 import json
@@ -24,7 +27,7 @@ import numpy as np
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from charts.pick import DATA, Market
+from charts.pick import DATA, WS_FROM, Market
 
 type Gap = tuple[float, float, str]   # (from, to) unix seconds, label
 
@@ -86,9 +89,10 @@ def minute(m: Market, data: str = DATA) -> Book:
     return Book((t * 1000).astype("datetime64[ms]"), bid, ask, gaps=gaps)
 
 
-def ws(m: Market, hours: float = 6.0, data: str = DATA) -> tuple[Book, Trades]:
-    """From an hour before the start to the settlement (at most `hours` after the start, and now)."""
-    t0 = m.start - 3600
+def ws(m: Market, hours: float = 6.0, pre: float | None = 1.0, data: str = DATA) -> tuple[Book, Trades]:
+    """From `pre` hours before the start (None: from the listing) to the settlement (at most `hours`
+    after the start, and now)."""
+    t0 = m.start - pre * 3600 if pre is not None else max((m.listed or m.start) - 3600, WS_FROM)
     t1 = min(m.closed + 300 if m.closed > m.start else math.inf, m.start + hours * 3600, time.time())
     books, trades, gaps = [], [], []
     for h in range(int(t0 // 3600), int(t1 // 3600) + 1):

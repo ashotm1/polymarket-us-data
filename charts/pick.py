@@ -19,7 +19,7 @@ import pyarrow.parquet as pq
 from runtime import ROOT
 
 DATA = os.path.join(ROOT, "data")
-COLUMNS = ["slug", "sport", "league", "game_start", "closed_at", "yes_team", "no_team", "result_yes"]
+COLUMNS = ["slug", "sport", "league", "game_start", "closed_at", "listed_at", "yes_team", "no_team", "result_yes"]
 WS_FROM = datetime(2026, 10, 17, 10, tzinfo=timezone.utc).timestamp()   # the websocket recorder's first hour
 WS_SPORTS = {"tennis", "table tennis", "esports", "efootball"}
 MAX_CANDIDATES = 500     # enough to skip the ones without data
@@ -35,6 +35,7 @@ class Market:
     yes_name: str         # the long side: whom the YES price is for
     no_name: str
     result_yes: str       # the long side's settled price as listed: "1", "0", a fraction, or ""
+    listed: float = 0.0   # when the market was listed, unix seconds (0 if unknown)
 
 
 def ts(s: str) -> float:
@@ -44,7 +45,8 @@ def ts(s: str) -> float:
 def market_table(data: str = DATA) -> pa.Table:
     """The market list's needed columns, from the cache when it is current."""
     src, lite = os.path.join(data, "derived", "markets.csv"), os.path.join(data, "derived", "markets_lite.parquet")
-    if os.path.exists(lite) and os.path.getmtime(lite) >= os.path.getmtime(src):
+    if (os.path.exists(lite) and os.path.getmtime(lite) >= os.path.getmtime(src)
+            and set(COLUMNS) <= set(pq.read_schema(lite).names)):
         return pq.read_table(lite)
     t = pacsv.read_csv(src, convert_options=pacsv.ConvertOptions(
         include_columns=COLUMNS, column_types={c: pa.string() for c in COLUMNS}, strings_can_be_null=False))
@@ -85,4 +87,5 @@ def candidates(table: pa.Table, history: set[str], sport: str | None = None, lea
     rows = t.to_pylist()
     (rng or random).shuffle(rows)
     return [Market(r["slug"], r["sport"], r["league"], ts(r["game_start"]), ts(r["closed_at"]),
-                   r["yes_team"], r["no_team"], r["result_yes"]) for r in rows[:MAX_CANDIDATES]]
+                   r["yes_team"], r["no_team"], r["result_yes"], ts(r.get("listed_at", "")))
+            for r in rows[:MAX_CANDIDATES]]

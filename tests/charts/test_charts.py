@@ -91,6 +91,13 @@ def test_ws_last_per_second_trades_and_missing_hours(tmp_path):
 def test_figure_minute_only_has_no_volume_panel(tmp_path):
     m = market(result="0")
     write_minute(tmp_path, m, [{"timestamp": int(START), "longPrice": 0.6, "shortPrice": 0.42}])
-    fig = draw.figure(m, sources.minute(m, str(tmp_path)))
+    fig = draw.figure(m, sources.minute(m, str(tmp_path)), span=draw.view(m, pre=2))
     assert not any(t.type == "bar" for t in fig.data)
     assert "Bea won" in fig.layout.title.text
+    assert fig.layout.xaxis.range[0] == draw.utc(START - 7200)            # opens 2 h before the start
+
+
+def test_view_ends_at_settlement_or_hours():
+    assert draw.view(market(closed=START + 3600), pre=1) == (START - 3600, START + 3900)
+    assert draw.view(market(closed=START + 30 * 86400), pre=1, hours=6) == (START - 3600, START + 6 * 3600)
+    assert draw.view(market(), pre=None) is None

@@ -35,21 +35,34 @@ def utc(t: float) -> datetime:
 
 
 def names(m: Market) -> tuple[str, str]:
+    """The long and short side's names; a 3-way market (one per team or the draw) has no short name."""
     a = m.yes_name or "YES"
-    return a, (m.no_name or f"not {a}")
+    return (a, m.no_name) if m.no_name else (f"{a}: yes", f"{a}: no")
 
 
 def result_text(m: Market) -> str:
     a, b = names(m)
     if m.result_yes in ("1", "1.0"):
-        return f"{a} won"
+        return f"{a} won" if m.no_name else a
     if m.result_yes in ("0", "0.0"):
-        return f"{b} won"
+        return f"{b} won" if m.no_name else b
     return f"settled {a} at {m.result_yes}" if m.result_yes else "not settled"
 
 
+def view(m: Market, pre: float | None = 1.0, hours: float = 6.0) -> tuple[float, float] | None:
+    """The time span a chart opens on: `pre` hours before the start to the end of play (the settlement,
+    or `hours` after the start if that comes first). None (pre = all, or no start known): everything."""
+    if pre is None or not m.start:
+        return None
+    end = m.start + hours * 3600
+    if m.start < m.closed < end:
+        end = m.closed + 300
+    return m.start - pre * 3600, end
+
+
 def figure(m: Market, book: Book, trades: Trades | None = None, marks: Sequence[Mark] = (),
-           source: str = "") -> go.Figure:
+           source: str = "", span: tuple[float, float] | None = None) -> go.Figure:
+    """The chart; `span` is the time span it opens on (all the data stays in, see the slider)."""
     a, b = names(m)
     volume = trades is not None and len(trades.time) > 0
     fig = make_subplots(rows=2 if volume else 1, cols=1, shared_xaxes=True, vertical_spacing=0.04,
@@ -95,7 +108,11 @@ def figure(m: Market, book: Book, trades: Trades | None = None, marks: Sequence[
     fig.update_layout(
         title=dict(text=f"{a} vs {b}<br><sup>{m.slug} · {m.sport} {m.league} · {start} · {result_text(m)}"
                         + (f" · {source}" if source else "") + "</sup>"),
-        template="plotly_white", hovermode="x unified", height=760 if volume else 620,
-        legend=dict(orientation="h", y=-0.12), margin=dict(l=60, r=30, t=80, b=60))
+        template="plotly_white", hovermode="x unified", height=820 if volume else 680,
+        legend=dict(orientation="h", y=-0.22), margin=dict(l=60, r=30, t=80, b=60))
     fig.update_yaxes(range=[0, 1], dtick=0.1, tickformat=".2f", title_text="price", row=1, col=1)
+    # the slider under the bottom panel shows the whole history; the chart opens on `span`
+    fig.update_xaxes(rangeslider=dict(visible=True, thickness=0.06), row=2 if volume else 1, col=1)
+    if span:
+        fig.update_xaxes(range=[utc(span[0]), utc(span[1])])
     return fig
