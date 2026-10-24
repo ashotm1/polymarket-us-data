@@ -3,7 +3,9 @@ plus the stretches without a price), and the websocket also Trades, so the drawi
 
 Minute history, data/raw/price_history/<sport>/<YYYY-MM of the start>/<slug>.json.gz: one point a
 minute, longPrice = the YES (long) ask and shortPrice = the NO ask, so the YES bid is 1 - shortPrice. A
-whole-number point (1/0) carries no price: the market was paused, or settled when the file ends on it.
+point stamped T is the book at the end of its minute, T + 60 (against the recorded websocket book, after
+a 3c+ move both asks match it at T + 60 s in 92% of points and at T in 0.3%), so it is drawn at T + 60.
+A whole-number point (1/0) carries no price: the market was paused, or settled when the file ends on it.
 A crossed minute (long + short < 1) has no clean price either. No sizes, no volume.
 
 Websocket, data/derived/ws/{book,trades}/<YYYY-MM-DD>/<HH>.parquet (UTC hours, built by
@@ -62,7 +64,7 @@ def minute(m: Market, data: str = DATA) -> Book:
     pts = json.load(gzip.open(path))["history"]
     if not pts:
         raise LookupError(f"empty minute history for {m.slug}")
-    t = np.array([p["timestamp"] for p in pts], dtype=float)
+    t = np.array([p["timestamp"] for p in pts], dtype=float) + 60       # the end of each point's minute
     bid, ask = np.full(len(pts), np.nan), np.full(len(pts), np.nan)
     kind = []                                   # per point: "" (clean), "whole", "crossed"
     for i, p in enumerate(pts):

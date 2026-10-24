@@ -54,6 +54,7 @@ def test_minute_prices_and_gaps(tmp_path):
         {"timestamp": t + 240, "longPrice": 1, "shortPrice": 0},          # settled
     ])
     b = sources.minute(m, str(tmp_path))
+    assert b.time[0] == np.datetime64(int((START + 60) * 1000), "ms")    # drawn at the end of its minute
     assert np.allclose(b.bid[[0, 3]], [0.58, 0.68]) and np.allclose(b.ask[[0, 3]], [0.60, 0.70])
     assert np.isnan(b.ask[[1, 2, 4]]).all()
     assert [g[2] for g in b.gaps] == ["crossed", "paused (1/0)", "settled (1/0)"]
