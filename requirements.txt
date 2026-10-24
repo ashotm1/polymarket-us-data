@@ -1,7 +1,8 @@
 # Install: uv venv .venv && uv pip install -r requirements.txt
 # (or: python -m venv .venv && .venv\Scripts\pip install -r requirements.txt)
-# Direct dependencies: polymarket-us, and pyarrow for the Parquet tables built
-# by recorder/ws_to_parquet.py. The rest are polymarket-us's dependencies, pinned.
+# Direct dependencies: polymarket-us, pyarrow for the Parquet tables built
+# by recorder/ws_to_parquet.py, and numpy + plotly for charts/. The rest are
+# their dependencies, pinned.
 anyio==4.15.1
 certifi==2026.7.22
 cffi==2.1.1
@@ -9,6 +10,10 @@ h11==0.16.0
 httpcore==1.0.9
 httpx==0.28.1
 idna==3.20
+narwhals==2.27.1
+numpy==2.5.4
+packaging==26.3
+plotly==7.1.0
 polymarket-us==2.4.1
 pyarrow==26.0.0
 pycparser==3.11
