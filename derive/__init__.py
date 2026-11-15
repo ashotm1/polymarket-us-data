@@ -1,0 +1,23 @@
+"""Building the tables in data/derived from what recorder/ and fetch/ saved in data/raw.
+
+Each module reads raw recordings or downloads and writes rebuildable tables (not in git); research reads
+the tables, never the raw files.
+
+markets:        the market list pages -> markets.csv (one row per market) and per-league stats.
+price_history:  the minute price history files -> one Parquet table per sport and month.
+own_trades:     the account's activity dump -> trades.csv and a market lookup.
+results:        settlements per market, from markets.csv and the exchange's daily market report.
+tennis_scores:  the score feed's tennis lines -> one row per score change (parsed sets, games, points).
+market_stats:   the ws book, the tape and the score feed -> one row per in-play match-winner market, and
+                one row per tennis score change.
+daily:          the evening run: fetch the new report days, then rebuild results and market_stats.
+"""
+import os
+
+from runtime import ROOT
+
+DATA = os.path.join(ROOT, "data")
+
+
+def data(*parts: str) -> str:
+    return os.path.join(DATA, *parts)

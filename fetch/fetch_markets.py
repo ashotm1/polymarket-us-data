@@ -11,7 +11,7 @@ API returns them:
 Why a folder per run: a page is named by its offset, and every new closed market shifts which
 markets land on which offset, so a second download into one folder would rewrite pages that
 raw/ promises never to change. Each run therefore gets its own folder (UTC date), and
-build_markets_table.py merges all of them, the newest copy of a market winning. The first
+derive/markets.py merges all of them, the newest copy of a market winning. The first
 download (2026-10-17) sits directly in data/raw/markets/ and counts as the oldest snapshot.
 
 Quirks of the list (seen 2026-10-16): at most 500 per page; orderBy is ignored; a transient

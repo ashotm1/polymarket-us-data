@@ -2,7 +2,7 @@
 
 Which markets: match winners in data/derived/markets.csv for tennis, table
 tennis, esports and efootball (the app's eSoccer), esports limited to cs2 and
-valorant (build that table first with build_markets_table.py). A match winner
+valorant (build that table first with python -m derive.markets). A match winner
 is the aec- market, except in efootball, where a match is 3-way and has three
 atc- markets (each team, and the draw), all fetched. Tennis first, newest first
 within each sport.
