@@ -102,7 +102,7 @@ def build(workers=WORKERS, check=True):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument("--no-check", action="store_true", help="skip the score-feed check")
     build(check=not ap.parse_args().no_check)
 

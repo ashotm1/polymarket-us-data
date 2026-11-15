@@ -68,7 +68,7 @@ def normalize_trades(activities):
 
 def collect_markets(activities):
     """One record per market, including how it resolved when known."""
-    markets = {}
+    markets: dict[str, dict] = {}
     for a in activities:
         t = a.get("trade") or a.get("positionResolution") or {}
         market = t.get("market")

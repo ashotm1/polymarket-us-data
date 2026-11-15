@@ -141,7 +141,7 @@ def build_scores(workers=8):
     ev = ev.drop_duplicates("ev")
     st = st.sort_values(["ev", "recv"], kind="stable")
     ids = dict(zip(ev.ev, zip(ev.id_y, ev.id_n)))
-    out = []
+    out: list[list] = []
     for k, g in st.groupby("ev", sort=False):
         if k not in ids:
             continue
@@ -161,7 +161,7 @@ def build_scores(workers=8):
             kind, won = ("start", np.nan) if prev is None else step(prev, c)
             serve = out[-1][-1] if out and out[-1][0] == k and prev is not None else np.nan
             hold = np.nan
-            if kind == "game" or (kind == "set" and prev[7] == 0):
+            if kind == "game" or (kind == "set" and prev is not None and prev[7] == 0):
                 hold = float(won == serve) if not np.isnan(serve) else np.nan
             out.append([k, r.recv, r.recv - iso(r.upd), r.score, r.period, *c[:8], kind, won, serve, hold, srv])
             prev = c

@@ -104,7 +104,7 @@ def family(sports_market_type):
 
 def set_sports(rows):
     """Give each league the sport family most of its markets name."""
-    votes = collections.defaultdict(collections.Counter)
+    votes: collections.defaultdict[str, collections.Counter[str]] = collections.defaultdict(collections.Counter)
     for r in rows:
         f = family(r[10])
         if f:
@@ -151,7 +151,7 @@ if __name__ == "__main__":
     pages = page_jobs()
     print(f"reading {len(pages):,} pages from {pages[-1][0] + 1 if pages else 0} snapshots "
           f"with 8 processes", flush=True)
-    newest = {}   # slug -> (snapshot, row); within a snapshot a market can sit on two pages
+    newest: dict[str, tuple] = {}   # slug -> (snapshot, row); within a snapshot a market can sit on two pages
     with Pool(8) as pool:
         for i, (snapshot, page_rows) in enumerate(pool.imap_unordered(read_page, pages, chunksize=8), 1):
             for r in page_rows:
