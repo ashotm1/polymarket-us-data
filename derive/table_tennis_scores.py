@@ -3,20 +3,26 @@
 Scores: every table-tennis line of data/raw/scores/ (recorder/scores.py; `recv` is our arrival time). The score
 string lists the sets in order: every set but the last is finished ("11-6"), the last item is the set in play
 (its points so far), or, once the match is over (period "FT"), the final set. "9-11, 0-0" is set 1 lost 9-11 and
-set 2 at 0-0; "9-10" with period S1 is set 1 at 9-10. Table tennis has no games and no deuce rule, so the points
-are plain counts and a set ends at its last point.
+set 2 at 0-0; "9-10" with period S1 is set 1 at 9-10. Table tennis has no games, and its points are plain
+counts (no 15/30/40/AD as in tennis). A set goes to 11, and from 10-10 it goes on until one side leads by 2
+(12-10, 17-15; the feed has a set of 30-32). The parser does not apply that rule: a set ends when a row shows
+the next set, so deuce points are ordinary point steps (19,344 point steps at 10-10 or later on 2026-11-17).
 
-Sides: the score follows the EVENT's team order, teams[0] first, and suffix _y is teams[0], not YES. In table
-tennis YES is teams[0] in most markets but not all (46 of 50 checked on 2026-10-19, notes/inplay_features.md), so
-the join to a market must flip the sides where markets.csv's yes_team is not teams[0]. Unlike tennis, the feed
-gives no server for table tennis (no servingTeamId in any line checked), so there are no serve columns.
+Sides: the first number of every pair is the YES player, and suffix _y is YES. Checked on 2026-11-17 against
+the settlements (derive/results.py) on the 7,815 matches with a final score: the first number won the match
+exactly when YES did in 99.5% to 100% of the matches of every series, and in 98.3% of the 479 matches (all
+Czech Liga Pro) where YES is teams[1] of the event: the feed's order is not the event's `teams` order there.
+(A first version flipped those matches on the assumption that the score follows `teams`; the check above
+showed that was wrong and it was removed.) Unlike tennis, the feed gives no server for table tennis (no
+servingTeamId in any line checked), so there are no serve columns. Czech Liga Pro's feed is sparse (about 10
+updates a match against about 66 in Setka Cup and WTT): most of its steps are "other".
 
 Consecutive lines with the same score and period are one row: the first arrival is its time. A line that does
 not parse is dropped and counted in the build's `skipped`. On the 2026-10-19 to 11-17 files (592k lines) 5.5%
 drop: pre-match 0-0 with no period or period NS/CAN, and the "LIVE" lines of WTT events (308 events), whose
 score has no set structure ("5-6" could be sets or points, so no point can be placed).
 
-Step from the previous row (who won the point, from teams[0]'s side):
+Step from the previous row (who won the point, from YES's side):
   point  the set in play is the same and one side's points +1;
   set    the set number +1 and one side's set count +1 (won = that side); the new set may already show points;
   other  anything else: skipped points, corrections, a jump of more than one point; won_y is empty.
@@ -43,9 +49,9 @@ FINAL = ("FT", "ENDED")      # the feed labels a finished match one way or the o
 
 
 class St(NamedTuple):
-    """One parsed score line. The `_y` side is teams[0]."""
+    """One parsed score line. The `_y` side is the first number of each pair: the YES player."""
     set: int        # the set in play (1-based); for a final score, the number of sets played
-    sets_y: int     # sets won by teams[0], finished sets only (the final set counts for a final score)
+    sets_y: int     # sets won by the first number's side, finished sets only (the final set counts for a final score)
     sets_n: int
     pts_y: int      # points in the set in play (0 for a final score)
     pts_n: int
@@ -133,15 +139,16 @@ def iso(s: object) -> float:
         return np.nan
 
 
-def build_scores(workers: int = 8) -> tuple[pd.DataFrame, pd.DataFrame, int]:
-    """(one row per table-tennis point, one row per event with its team ids and names, lines skipped)."""
+def build_scores(workers: int = 3) ->tuple[pd.DataFrame, pd.DataFrame, int]:
+    """(one row per table-tennis score change, one row per event with its listed players, lines skipped)."""
     files = sorted(glob.glob(os.path.join(data("raw", "scores"), "2026-*", "*.jsonl.gz")))
     with Pool(workers) as pool:
         res = pool.map(score_file, files)
     st = pd.DataFrame([r for a, _ in res for r in a],
                       columns=["ev", "recv", "upd", "score", "period", "ended"])
+    # the event's two listed players in its `teams` order, which is not always YES first (see Sides above)
     ev = pd.DataFrame([e for _, b in res for e in b],
-                      columns=["ev", "id_y", "id_n", "yes", "no", "series", "start"]).drop_duplicates("ev")
+                      columns=["ev", "team0_id", "team1_id", "team0", "team1", "series", "start"]).drop_duplicates("ev")
     st = st.sort_values(["ev", "recv"], kind="stable")
     out: list[list] = []
     skipped = 0
