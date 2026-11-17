@@ -79,7 +79,7 @@ OUT = os.path.join(ROOT, "data", "derived", "ws")
 LOGS = os.path.join(OUT, "logs")
 EVERY, AFTER = 3600, 5 * 60   # --watch: build once an hour, this long after the UTC hour turns
 BATCH = 10_000      # rows per write on the per-line path; full-depth lists make rows heavy, and RAM is tight
-WORKERS = 4         # each holds an hour's gzip and one parsed minute; 8 would crowd the laptop's free RAM
+WORKERS = 3         # each holds an hour's gzip and one parsed minute (3: the default pool size; 400-600 MB each)
 
 # UTC microseconds, untagged: tagged times need the tzdata package on Windows to read, and
 # Python datetimes cannot hold nanoseconds; sub-microsecond order is not meaningful here anyway

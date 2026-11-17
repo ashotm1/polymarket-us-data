@@ -33,7 +33,7 @@ from derive import data
 
 RAW = data(os.path.join("raw", "price_history"))
 OUT = data(os.path.join("derived", "price_history"))
-WORKERS = 4    # each holds one batch; RAM, not cores, sets the limit on this laptop
+WORKERS = 3    # each holds one batch; RAM, not cores, sets the limit on this laptop (3: the default pool size)
 BATCH = 500    # files per row group
 SCHEMA = pa.schema([("slug", pa.string()), ("time", pa.int64()),
                     ("long", pa.float64()), ("short", pa.float64())])

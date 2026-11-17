@@ -131,7 +131,7 @@ def iso(s):
         return np.nan
 
 
-def build_scores(workers=8):
+def build_scores(workers=3):
     """(one row per tennis score change, one row per event with its team ids and names)."""
     files = sorted(glob.glob(os.path.join(data("raw", "scores"), "2026-*", "*.jsonl.gz")))
     with Pool(workers) as pool:

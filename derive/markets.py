@@ -36,6 +36,7 @@ from derive import data
 
 RAW = data(os.path.join("raw", "markets"))
 OUT = data("derived")
+WORKERS = 3     # the default pool size
 
 SPORT = {
     "tennis": {"atp", "wta", "itfme", "itfwo", "itfm", "itfw", "utr", "atpcq", "atpdb", "wtadb"},
@@ -150,9 +151,9 @@ if __name__ == "__main__":
     t0 = time.time()
     pages = page_jobs()
     print(f"reading {len(pages):,} pages from {pages[-1][0] + 1 if pages else 0} snapshots "
-          f"with 8 processes", flush=True)
+          f"with {WORKERS} processes", flush=True)
     newest: dict[str, tuple] = {}   # slug -> (snapshot, row); within a snapshot a market can sit on two pages
-    with Pool(8) as pool:
+    with Pool(WORKERS) as pool:
         for i, (snapshot, page_rows) in enumerate(pool.imap_unordered(read_page, pages, chunksize=8), 1):
             for r in page_rows:
                 if r[0] not in newest or snapshot > newest[r[0]][0]:
