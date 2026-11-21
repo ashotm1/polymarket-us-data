@@ -9,6 +9,9 @@ measured from the account's own taker fills (fee / Σ p(1 − p)·q per order):
   table tennis  0.0695 until 2026-10-04, 0.10 from 2026-10-08, 0.095 from 2026-11-07 06:00 UTC
   esports       as tennis (no fills of our own; the API showed esports at the tennis value both times)
 
+Before October the schedule is not dated: the first period is open-ended, so fee_at returns 0.0695 there,
+and that value is not known to hold for those months.
+
 Between two values the change time is known only to the gap between the last fill at the old value and the
 first at the new one; fee_at returns NaN there, so a caller drops those moments or chooses on purpose.
 derive/market_info.py reads every new match winner's θ within a day of its close, and derive/daily.py warns
