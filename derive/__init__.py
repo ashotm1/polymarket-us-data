@@ -7,10 +7,13 @@ markets:        the market list pages -> markets.csv (one row per market) and pe
 price_history:  the minute price history files -> one Parquet table per sport and month.
 own_trades:     the account's activity dump -> trades.csv and a market lookup.
 results:        settlements per market, from markets.csv and the exchange's daily market report.
+fees:           the taker fee coefficient charged by sport and date (fee_at), from the account's own fills.
+market_info:    each finished match winner's market as saved within a day of its close (fees, teams, status).
 tennis_scores:  the score feed's tennis lines -> one row per score change (parsed sets, games, points).
 market_stats:   the ws book, the tape and the score feed -> one row per in-play match-winner market, and
                 one row per tennis score change.
-daily:          the evening run: fetch the new report days, then rebuild results and market_stats.
+daily:          the evening run: fetch the new report days and market info (and weekly the market list), then
+                rebuild results and market_stats.
 """
 import os
 
