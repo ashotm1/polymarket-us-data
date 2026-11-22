@@ -12,11 +12,17 @@ Websocket, data/derived/ws/{book,trades}/<YYYY-MM-DD>/<HH>.parquet (UTC hours, b
 recorder/ws_to_parquet.py): every book message (YES best bid and ask with their sizes) and every trade
 (YES price, quantity, taker side), from 2026-10-17 10:00 UTC, for tennis, table tennis, esports and
 efootball. The book is kept at its last state in each second so a chart of hours stays light; every
-trade is kept. An hour with no file (laptop asleep, or not built yet) is shown as a gap.
+trade is kept. The hour files go by write time, not by the hour in their name (recorder/storage.py): a file
+holds the end of the hour before, and after a stalled flush much more (on 2026-10-21 the 23:00 file holds
+arrivals from 17:27 and the 18:00-22:00 files do not exist). So the files are picked by the arrival times
+(`recv`) their Parquet statistics hold, and a stretch no file covers for over GAP_S (laptop asleep, or not
+built yet) is shown as a gap. Until 2026-11-22 files were picked by name, and a missing name drew as a gap
+even when a later file held those messages.
 
 The minute history always loads whole (listing to settlement); the websocket loads from `pre` hours
-before the start (None: from the listing, or the recorder's first hour), one file per hour.
+before the start (None: from the listing, or the recorder's first hour).
 """
+import glob
 import gzip
 import json
 import math
@@ -32,6 +38,7 @@ import pyarrow.parquet as pq
 from charts.pick import DATA, WS_FROM, Market
 
 type Gap = tuple[float, float, str]   # (from, to) unix seconds, label
+GAP_S = 60.0                          # s no file covers before it is drawn as a gap
 
 
 @dataclass
@@ -91,25 +98,57 @@ def minute(m: Market, data: str = DATA) -> Book:
     return Book((t * 1000).astype("datetime64[ms]"), bid, ask, gaps=gaps)
 
 
+def book_spans(data: str, t0: float, t1: float) -> list[tuple[str, float, float]]:
+    """The ws book files holding arrivals from t0 to t1, with the first and last arrival (`recv`) each holds, from
+    the Parquet statistics (no data read). Only files in date folders from a day before t0 to a day after t1
+    are looked at (a stalled flush puts hours into a later file)."""
+    lo_d = datetime.fromtimestamp(t0 - 86400, timezone.utc).strftime("%Y-%m-%d")
+    hi_d = datetime.fromtimestamp(t1 + 86400, timezone.utc).strftime("%Y-%m-%d")
+    out = []
+    for path in sorted(glob.glob(os.path.join(data, "derived", "ws", "book", "*", "*.parquet"))):
+        if not lo_d <= os.path.basename(os.path.dirname(path)) <= hi_d:
+            continue
+        md = pq.ParquetFile(path).metadata
+        i = md.schema.to_arrow_schema().get_field_index("recv")
+        if i < 0:
+            continue
+        st = [md.row_group(g).column(i).statistics for g in range(md.num_row_groups)]
+        st = [x for x in st if x is not None and x.has_min_max]
+        if st:
+            lo, hi = float(min(x.min for x in st)), float(max(x.max for x in st))
+            if hi >= t0 and lo <= t1:
+                out.append((path, lo, hi))
+    return out
+
+
+def uncovered(spans: list[tuple[float, float]], t0: float, t1: float) -> list[Gap]:
+    """Stretches of [t0, t1] longer than GAP_S that no span covers."""
+    gaps: list[Gap] = []
+    at = t0
+    for lo, hi in sorted(spans):
+        if lo - at > GAP_S:
+            gaps.append((at, min(lo, t1), "no recording"))
+        at = max(at, hi)
+    if t1 - at > GAP_S:
+        gaps.append((at, t1, "no recording"))
+    return gaps
+
+
 def ws(m: Market, hours: float = 6.0, pre: float | None = 1.0, data: str = DATA) -> tuple[Book, Trades]:
     """From `pre` hours before the start (None: from the listing) to the settlement (at most `hours`
     after the start, and now)."""
     t0 = m.start - pre * 3600 if pre is not None else max((m.listed or m.start) - 3600, WS_FROM)
     t1 = min(m.closed + 300 if m.closed > m.start else math.inf, m.start + hours * 3600, time.time())
-    books, trades, gaps = [], [], []
-    for h in range(int(t0 // 3600), int(t1 // 3600) + 1):
-        stamp = datetime.fromtimestamp(h * 3600, timezone.utc)
-        name = os.path.join(stamp.strftime("%Y-%m-%d"), stamp.strftime("%H") + ".parquet")
-        bpath = os.path.join(data, "derived", "ws", "book", name)
-        if not os.path.exists(bpath):
-            gaps.append((max(h * 3600, t0), min((h + 1) * 3600, t1), "no recording"))
-            continue
+    books, trades = [], []
+    spans = book_spans(data, t0, t1)
+    for bpath, _, _ in spans:
         books.append(pq.read_table(bpath, columns=["time", "best_bid", "best_ask", "bid_qty", "ask_qty"],
                                    filters=[("slug", "==", m.slug)]))
-        tpath = os.path.join(data, "derived", "ws", "trades", name)
+        tpath = bpath.replace(os.path.join("ws", "book"), os.path.join("ws", "trades"))
         if os.path.exists(tpath):
             trades.append(pq.read_table(tpath, columns=["time", "price", "qty", "taker_side"],
                                         filters=[("slug", "==", m.slug)]))
+    gaps = uncovered([(lo, hi) for _, lo, hi in spans], t0, t1)
     rows = [b for b in books if b.num_rows]
     if not rows:
         raise LookupError(f"no websocket data for {m.slug}")

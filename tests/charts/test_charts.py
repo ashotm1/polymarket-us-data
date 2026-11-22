@@ -72,6 +72,7 @@ def test_ws_last_per_second_trades_and_missing_hours(tmp_path):
     us = lambda s: np.datetime64(int((START + s) * 1e6), "us")
     write_hour(tmp_path, "book", hour, pa.table({
         "time": pa.array([us(1.1), us(1.9), us(5), us(6)], pa.timestamp("us")),
+        "recv": [START + 1.2, START + 2.0, START + 5.1, START + 6.1],
         "slug": [m.slug, m.slug, m.slug, "other"],
         "best_bid": [0.50, 0.51, 0.52, 0.9], "best_ask": [0.53, 0.54, 0.55, 0.95],
         "bid_qty": [1.0, 2.0, 3.0, 4.0], "ask_qty": [1.0, 1.0, 1.0, 1.0]}))
