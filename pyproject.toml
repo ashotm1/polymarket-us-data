@@ -7,7 +7,7 @@ pythonpath = ["."]
 [tool.mypy]
 strict = true
 ignore_missing_imports = true
-files = ["trader", "polymarket", "runtime", "recorder/storage.py", "derive"]
+files = ["trader", "polymarket", "runtime", "recorder/storage.py", "derive", "tennis"]
 
 # derive/ is pandas/NumPy table building, where the libraries' types are loose: function bodies and every
 # annotation present are checked, but not every function has to be annotated (they get types as they change).
