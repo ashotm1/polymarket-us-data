@@ -18,7 +18,7 @@ import os
 
 import pandas as pd
 
-from derive import data
+from derive import data, write_parquet
 from derive.markets import COLUMNS, row
 
 RAW = data("raw", "market_info")
@@ -45,7 +45,7 @@ def build():
     rows = [row(latest[s]["market"]) + [first[s]["market"].get("feeCoefficient"), first[s]["recv"]] for s in latest]
     t = pd.DataFrame(rows, columns=COLUMNS + ["fee_coefficient_first", "fee_read_at"])
     t["fee_coefficient_first"] = pd.to_numeric(t.fee_coefficient_first, errors="coerce")
-    t.to_parquet(OUT, index=False)
+    write_parquet(t, OUT)
     print(f"market_info: {len(t):,} markets", flush=True)
     return t
 

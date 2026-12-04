@@ -33,7 +33,7 @@ from multiprocessing import Pool
 import numpy as np
 import pandas as pd
 
-from derive import data
+from derive import data, write_parquet
 from derive.tennis_scores import build_scores
 
 REPORTS = data("raw", "daily_market_report")
@@ -95,7 +95,7 @@ def build(workers=WORKERS, check=True):
     if check:
         k, agree = feed_check(out, workers)
         log(f"vs the score feed's final score (tennis match winners): {k:,} markets, agree {agree:.2%}")
-    out.to_parquet(OUT, index=False)
+    write_parquet(out, OUT)
     log(f"results: {len(out):,} markets ({out.source.value_counts().to_dict()}), clean {out.clean.mean():.1%}; "
         f"{time.time() - t0:.0f} s")
     return out

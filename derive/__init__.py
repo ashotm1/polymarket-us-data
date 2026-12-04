@@ -17,7 +17,10 @@ market_stats:   the ws book, the tape and the score feed -> one row per in-play 
 daily:          the evening run: fetch the new report days and market info (and weekly the market list), build
                 the new fills days, then rebuild results and market_stats.
 """
+import json
 import os
+
+import pandas as pd
 
 from runtime import ROOT
 
@@ -26,3 +29,19 @@ DATA = os.path.join(ROOT, "data")
 
 def data(*parts: str) -> str:
     return os.path.join(DATA, *parts)
+
+
+def write_parquet(df: pd.DataFrame, path: str) -> None:
+    """Write a table through a temporary file and rename it into place, so a run stopped mid-write (the
+    scheduled task's time limit, a crash) leaves the old table, never a cut-off file that will not open."""
+    tmp = path + ".tmp"
+    df.to_parquet(tmp, index=False)
+    os.replace(tmp, path)
+
+
+def write_json(obj: object, path: str) -> None:
+    """write_parquet's rule for a JSON file."""
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(obj, fh, indent=1)
+    os.replace(tmp, path)
