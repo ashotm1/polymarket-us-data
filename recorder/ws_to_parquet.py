@@ -33,11 +33,16 @@ Prices are YES (player A / first-listed) prices, as in the stream. Side and
 intent lose their enum prefixes (ORDER_SIDE_BUY -> BUY). Hours still being
 written (the current UTC hour) are skipped.
 
-Reads both raw layouts: data/raw/ws/<channel>/<date>/<hour>.jsonl.gz and the
-first day's mixed data/raw/ws/<date>/<hour>.jsonl.gz.
+Reads both raw layouts, data/raw/ws/<channel>/<date>/<hour>.jsonl.* and the
+first day's mixed data/raw/ws/<date>/<hour>.jsonl.*, in both formats: zstd
+(.jsonl.zst, written since 2026-12-05, with the gzip hours before it
+recompressed byte for byte) and gzip (.jsonl.gz). An hour can have several
+parts (<hour>.1.jsonl.zst after a recorder restart), read in order
+(storage.py).
 
 Parsing happens in Arrow's C++ code, not in Python. Each gzip member (one
-minute of the recorder's output) is decompressed and handed to
+minute of the recorder's output), or ~16 MB of whole lines of a zstd file, is
+decompressed and handed to
 pyarrow.json.read_json with an explicit schema of only the fields the tables
 use, so the multi-threaded C++ reader builds columns directly; price and size
 strings become floats, times become microseconds, and the level lists are
@@ -60,7 +65,6 @@ import json
 import os
 import re
 import time
-import zlib
 from datetime import datetime, timezone
 from multiprocessing import Pool
 
@@ -74,12 +78,17 @@ from runtime import ROOT
 from runtime.logfile import LogFile
 from runtime.process import keep_running, single_instance
 
+from .storage import PART, gzip_members, part_of, zstd_pieces
+
 RAW = os.path.join(ROOT, "data", "raw", "ws")
 OUT = os.path.join(ROOT, "data", "derived", "ws")
 LOGS = os.path.join(OUT, "logs")
 EVERY, AFTER = 3600, 5 * 60   # --watch: build once an hour, this long after the UTC hour turns
 BATCH = 10_000      # rows per write on the per-line path; full-depth lists make rows heavy, and RAM is tight
-WORKERS = 3         # each holds an hour's gzip and one parsed minute (3: the default pool size; 400-600 MB each)
+WORKERS = 3         # each holds a gzip hour file (a zstd one is read 256 KB at a time) and one parsed piece
+                    # (3: the default pool size; 400-600 MB each with gzip)
+ZST_PIECE = 16 << 20   # bytes of whole lines handed to the JSON reader at a time from a zstd file (a gzip
+                       # member, one minute, averages ~12 MB and reaches ~100 MB in the busiest hours)
 
 # UTC microseconds, untagged: tagged times need the tzdata package on Windows to read, and
 # Python datetimes cannot hold nanoseconds; sub-microsecond order is not meaningful here anyway
@@ -227,22 +236,32 @@ def trade_table(t):
 
 
 def chunks(path):
-    """(bytes, cut_off) for each gzip member of a file, whole lines only, then the unfinished last
-    line if the file was cut off mid-write; a member that does not decompress ends the file."""
-    raw = open(path, "rb").read()
-    rest = b""
-    while raw:
-        d = zlib.decompressobj(31)
-        try:
-            data = d.decompress(raw)
-        except zlib.error:
-            break
-        raw = d.unused_data
-        data = rest + data
-        cut = data.rfind(b"\n") + 1
-        data, rest = data[:cut], data[cut:]
-        if data:
+    """(bytes, cut_off) for whole-line pieces of a raw file, then the unfinished last line if the file was cut
+    off mid-write: a gzip file one member (a minute) at a time, a zstd file about ZST_PIECE bytes at a time.
+    Where a file stops decompressing, the rest of it is skipped (storage.gzip_members, zstd_pieces)."""
+    if path.endswith(".gz"):
+        pieces, step = (data for data, _ in gzip_members(path)), 0
+    else:
+        pieces, step = (data for data, _ in zstd_pieces(path)), ZST_PIECE
+    rest, held, size = b"", [], 0
+
+    def cut():
+        nonlocal rest, held, size
+        data = rest + b"".join(held)
+        held, size = [], 0
+        at = data.rfind(b"\n") + 1
+        data, rest = data[:at], data[at:]
+        return data
+
+    for data in pieces:
+        if not data:
+            continue
+        held.append(data)
+        size += len(data)
+        if size >= step and (data := cut()):
             yield data, False
+    if held and (data := cut()):
+        yield data, False
     if rest:
         yield rest, True
 
@@ -305,12 +324,13 @@ class Sink:
         return self.n
 
 
-def build(hour):
-    """hour = (date, HH, [raw files]). Returns counts."""
+def build(hour, out=None):
+    """hour = (date, HH, [raw files]), written under out (default OUT). Returns counts."""
     date, hh, files = hour
+    out = out or OUT
     t0 = time.time()
-    sinks = {"trades": Sink(os.path.join(OUT, "trades", date, f"{hh}.parquet"), TRADES),
-             "book": Sink(os.path.join(OUT, "book", date, f"{hh}.parquet"), BOOK)}
+    sinks = {"trades": Sink(os.path.join(out, "trades", date, f"{hh}.parquet"), TRADES),
+             "book": Sink(os.path.join(out, "book", date, f"{hh}.parquet"), BOOK)}
     bad = slow = 0
     for f in files:
         for data, cut_off in chunks(f):
@@ -329,17 +349,25 @@ def build(hour):
             bad += per_line(data, sinks)
     n = {k: s.close() for k, s in sinks.items()}
     return (f"{date} {hh}: {n['book']:>7} book, {n['trades']:>5} trades, {bad} bad lines, "
-            + (f"{slow} minutes line by line, " if slow else "") + f"{time.time() - t0:.0f}s")
+            + (f"{slow} pieces line by line, " if slow else "") + f"{time.time() - t0:.0f}s")
+
+
+def raw_hours():
+    """{(date, HH): [raw files]} over both layouts and both formats, each hour's files in reading order: by
+    folder (the first day's mixed layout, then book, other, trades), then part (storage.next_part)."""
+    groups = {}
+    for ext in ("gz", "zst"):
+        for f in glob.glob(os.path.join(RAW, "*", f"*.jsonl.{ext}")) + glob.glob(os.path.join(RAW, "*", "*", f"*.jsonl.{ext}")):
+            parts = os.path.normpath(f).split(os.sep)
+            date, m = parts[-2], PART.match(parts[-1])
+            if m and re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+                groups.setdefault((date, m.group(1)), []).append(f)
+    return {k: sorted(v, key=lambda f: (os.path.dirname(f), part_of(os.path.basename(f)))) for k, v in groups.items()}
 
 
 def hours(rebuild):
     """Finished UTC hours whose Parquet is missing or older than their raw files."""
-    groups = {}
-    for f in glob.glob(os.path.join(RAW, "*", "*.jsonl.gz")) + glob.glob(os.path.join(RAW, "*", "*", "*.jsonl.gz")):
-        parts = os.path.normpath(f).split(os.sep)
-        date, hh = parts[-2], parts[-1][:2]
-        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
-            groups.setdefault((date, hh), []).append(f)
+    groups = raw_hours()
     current = datetime.now(timezone.utc).strftime("%Y-%m-%d %H")
     todo = []
     for (date, hh), files in sorted(groups.items()):

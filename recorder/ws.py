@@ -22,17 +22,21 @@ leagues too new to be in it, from sportsMarketType naming the sport.
   refuses the 11th subscription (found 2026-10-17; not in the docs). Here a
   connection is closed once every market on it has closed; nothing is
   unsubscribed before that.
-- Output: data/raw/ws/<channel>/<UTC date>/<UTC hour>.jsonl.gz, with channel
+- Output: data/raw/ws/<channel>/<UTC date>/<UTC hour>.jsonl.zst, with channel
   book (MARKET_DATA), trades (TRADE) or other (errors and anything else), one
   line per message: {"recv": <arrival, unix s>, "msg": <the server's message,
   untouched>}. Split by channel so trades (small) can be read without
   decompressing books (~95% of the bytes). Files written before 2026-10-17
-  20:00 EDT mix all channels in data/raw/ws/<UTC date>/<UTC hour>.jsonl.gz.
-  Buffered and appended once a minute as its own gzip member (storage.py
-  HourlyGzip), so a crash loses at most a minute. Files go by write time, so
-  an hour's file can start with up to a minute of the previous hour; every
-  line keeps its own times. Gzip shrinks these ~11x (~200 MB per busy hour).
-  ws_to_parquet.py turns finished hours into Parquet tables for analysis.
+  20:00 EDT mix all channels in data/raw/ws/<UTC date>/<UTC hour>.jsonl.*.
+  Buffered and compressed once a minute into the hour file's zstd frame as
+  whole blocks (storage.py HourlyZstd), so a crash loses at most a minute and
+  what was written stays readable; a restart starts the hour's next part
+  (<hour>.1.jsonl.zst). Files go by write time, so an hour's file can start
+  with up to a minute of the previous hour; every line keeps its own times.
+  zstd with long-range matching shrinks books ~90-100x, 5-9.5x smaller than
+  the gzip used until 2026-12-05 (those hours were recompressed byte for byte,
+  recorder/recompress.py). ws_to_parquet.py turns finished hours into Parquet
+  tables for analysis.
 - Logs in data/raw/ws/logs/: record-<local date>.log has everything: STATUS
   every minute (including how many subscribed markets have sent data) and
   REFRESH every pass. problems.log has only what needs attention: NODATA (a
@@ -68,7 +72,7 @@ from runtime import ROOT
 from runtime.logfile import LogFile
 from runtime.process import keep_running, load_env, single_instance
 
-from .storage import HourlyGzip
+from .storage import LONG, PLAIN, HourlyZstd
 
 OUT =os.path.join(ROOT, "data", "raw", "ws")
 LOGS = os.path.join(OUT, "logs")
@@ -129,7 +133,10 @@ class Recorder:
     def __init__(self):
         self.pool = MarketPool(self.on_message, SETTINGS, on_subscribed=self.on_subscribed,
                                on_lost=self.on_lost, on_error=self.on_error)
-        self.out = {c: HourlyGzip(os.path.join(OUT, c)) for c in ("book", "trades", "other")}
+        # books need the long window (each message nearly repeats its market's last one, often far back);
+        # trades and other are small, so they skip its 128 MB of memory
+        self.out = {c: HourlyZstd(os.path.join(OUT, c), LONG if c == "book" else PLAIN)
+                    for c in ("book", "trades", "other")}
         self.kinds = set()
         self.count = {}
         self.last_msg = time.time()
@@ -237,6 +244,8 @@ class Recorder:
             await asyncio.gather(self.refresher(), self.status(), self.pool.run())
         finally:
             self.flush()
+            for f in self.out.values():
+                f.close()           # finish each file's frame; a restart starts the next part
 
 
 def main():

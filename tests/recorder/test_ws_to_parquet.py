@@ -7,8 +7,10 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from compression import zstd
 
 from recorder import ws_to_parquet as w
+from recorder.storage import LONG
 
 USD = "USD"
 BOOK = {"recv": 1.5, "msg": {"requestId": "book-1", "subscriptionType": "SUBSCRIPTION_TYPE_MARKET_DATA", "marketData": {
@@ -64,7 +66,7 @@ def test_a_malformed_line_sends_its_minute_line_by_line(tmp_path: Path, monkeypa
     report, book, trades = run(tmp_path, monkeypatch, [line(BOOK), line(TRADE) + b'{"recv": 9, "msg": {\n' + line(EMPTY),
                                                        line(BOOK)])
     assert (book, trades) == expected([BOOK, TRADE, EMPTY, BOOK])     # the raw order is kept across the paths
-    assert "1 bad lines" in report and "1 minutes line by line" in report
+    assert "1 bad lines" in report and "1 pieces line by line" in report
 
 
 def test_an_hour_with_no_trades_still_counts_as_built(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -89,3 +91,58 @@ def test_a_file_cut_off_mid_write_keeps_its_whole_lines(tmp_path: Path, monkeypa
     report = w.build(("2026-10-19", "00", [str(raw)]))
     book = pq.read_table(tmp_path / "out" / "book" / "2026-10-19" / "00.parquet").to_pylist()
     assert book[0] == expected([BOOK])[0][0] and report.startswith("2026-10-19 00:")
+
+
+def zst_file(path: Path, minutes: list[bytes], finish: bool = True) -> None:
+    """A recorder-style zstd file: one frame, each minute flushed as whole blocks."""
+    c = zstd.ZstdCompressor(options=LONG)
+    path.write_bytes(b"".join(c.compress(m) + c.flush(zstd.ZstdCompressor.FLUSH_BLOCK) for m in minutes)
+                     + (c.flush() if finish else b""))
+
+
+def built(tmp_path: Path, files: list[Path], out: str) -> tuple[str, list[Any], list[Any]]:
+    report = w.build(("2026-10-19", "00", [str(f) for f in files]), out=str(tmp_path / out))
+    read = lambda table: pq.read_table(tmp_path / out / table / "2026-10-19" / "00.parquet").to_pylist()
+    return report, read("book"), read("trades")
+
+
+def test_a_zstd_file_gives_the_same_rows_as_its_gzip_twin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(w, "ZST_PIECE", 300)                     # several pieces, cut between lines
+    minutes = [line(BOOK) + line(TRADE), line(EMPTY) + line(OTHER) + line(BOOK), line(TRADE) * 3]
+    gz, zst = tmp_path / "00.jsonl.gz", tmp_path / "00.jsonl.zst"
+    gz.write_bytes(b"".join(gzip.compress(m) for m in minutes))
+    zst_file(zst, minutes)
+    _, book_gz, trades_gz = built(tmp_path, [gz], "from_gz")
+    report, book_zst, trades_zst = built(tmp_path, [zst], "from_zst")
+    assert (book_zst, trades_zst) == (book_gz, trades_gz) == expected([BOOK, TRADE, EMPTY, OTHER, BOOK] + [TRADE] * 3)
+    assert "0 bad lines" in report
+
+
+def test_a_zstd_file_cut_off_mid_write_keeps_its_whole_lines(tmp_path: Path) -> None:
+    zst = tmp_path / "00.jsonl.zst"
+    zst_file(zst, [line(BOOK) + line(TRADE)], finish=False)
+    whole = zst.stat().st_size
+    zst_file(zst, [line(BOOK) + line(TRADE), line(EMPTY) * 200], finish=False)
+    zst.write_bytes(zst.read_bytes()[:whole + 30])               # the recorder died writing the second minute
+    _, book, trades = built(tmp_path, [zst], "out")
+    assert (book, trades) == expected([BOOK, TRADE])
+
+
+def test_an_hour_is_its_files_in_folder_then_part_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(w, "RAW", str(tmp_path))
+    names = ["2026-10-19/00.jsonl.gz", "book/2026-10-19/00.jsonl.gz", "book/2026-10-19/00.1.jsonl.zst",
+             "book/2026-10-19/00.2.jsonl.zst", "trades/2026-10-19/00.jsonl.zst"]
+    for n in names[::-1] + ["book/2026-10-19/00.jsonl.zst.tmp", "book/2026-10-19/01.jsonl.zst"]:
+        (tmp_path / n).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / n).write_bytes(b"")
+    groups = w.raw_hours()
+    assert groups[("2026-10-19", "00")] == [str(tmp_path / n) for n in names]   # the temp file is not a part
+    assert set(groups) == {("2026-10-19", "00"), ("2026-10-19", "01")}
+
+
+def test_a_restarted_hour_reads_its_gzip_part_then_its_zstd_part(tmp_path: Path) -> None:
+    gz, zst = tmp_path / "00.jsonl.gz", tmp_path / "00.1.jsonl.zst"
+    gz.write_bytes(gzip.compress(line(BOOK)))
+    zst_file(zst, [line(TRADE) + line(EMPTY)])
+    _, book, trades = built(tmp_path, [gz, zst], "out")
+    assert (book, trades) == expected([BOOK, TRADE, EMPTY])
