@@ -185,6 +185,24 @@ const MA = { l: 12, r: 150, t: 16, b: 20 };     // app view: room on the right f
 let M = MF;
 const COL_YES = "#9aa0a6", COL_NO = "#ff3b30";  // app view: one colour per player, as the app draws them
 const TICK_MS = 3500;                           // how long a ticker amount stays on screen
+// The app eases each price change over about 0.2 s (its label: changes animate ~12 frames at 60 fps and start
+// >= 0.22 s apart, one recording, 2026-12-06); the curve itself was not measured, so ease-out is a guess.
+const EASE_MS = 200;
+const easeOut = x => 1 - Math.pow(1 - x, 3);
+function easedNow(rows, fn, tmax) {
+  // the value the app would show at tmax: each change eases from what was shown to the new value
+  let k = rows.length - 1;
+  while (k > 0 && rows[k].t > tmax - 1000) k--;              // start from a point a second back, settled
+  let from = fn(rows[k]), to = from, t0 = -Infinity;
+  const at = t => (to == null || from == null || t - t0 >= EASE_MS) ? to : from + (to - from) * easeOut((t - t0) / EASE_MS);
+  for (let i = k + 1; i < rows.length; i++) {
+    const v = fn(rows[i]);
+    if (v == null || v === to) continue;
+    const shown = at(rows[i].t);
+    from = shown == null ? v : shown; to = v; t0 = rows[i].t;
+  }
+  return at(tmax);
+}
 let G = null;   // geometry of the last chart draw, for the mouse
 // The app's ticker amount for a fill: the taker's dollars (qty x price paid for a buy, x price received for a sale),
 // matched on 6 ticks of a recording (2026-12-06); fills the websocket never sent show no tick, nor under $1.
@@ -273,11 +291,15 @@ function draw() {
     ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash); ctx.beginPath();
     let on = false;
     for (const r of rows) {
+      if (!S.full && r.t > tmax - EASE_MS) break;     // app view: the last 0.2 s is the eased end, drawn below
       const v = fn(r); if (v == null) { on = false; continue; }
       const y = Y(v);
       if (!on) { ctx.moveTo(X(r.t), y); on = true; } else ctx.lineTo(X(r.t), y);
       if (S.full) ctx.lineTo(X(r.t2), y);     // full view: steps; app view: point to point, as the app joins them
-      else if (r === rows[rows.length - 1]) ctx.lineTo(X(r.t2), y);
+    }
+    if (!S.full && rows.length) {
+      const e = easedNow(rows, fn, tmax);
+      if (e != null) { if (on) ctx.lineTo(X(tmax), Y(e)); else ctx.moveTo(X(tmax), Y(e)); }
     }
     ctx.stroke(); ctx.setLineDash([]); ctx.lineWidth = 1;
   }
@@ -293,8 +315,9 @@ function draw() {
   }
   // app view: a dot at each line's end, each player's name and price on the right, the ticker on the left
   if (!S.full && rows.length) {
-    const last = rows[rows.length - 1], [me, opp] = names(), xe = X(tmax);
-    const items = [[me, last.ask, S.focusYes ? COL_YES : COL_NO], [opp, last.bid == null ? null : 1000 - last.bid, S.focusYes ? COL_NO : COL_YES]];
+    const [me, opp] = names(), xe = X(tmax);
+    const items = [[me, easedNow(rows, r => r.ask, tmax), S.focusYes ? COL_YES : COL_NO],
+                   [opp, easedNow(rows, r => r.bid == null ? null : 1000 - r.bid, tmax), S.focusYes ? COL_NO : COL_YES]];
     const ys = items.map(([, v]) => v == null ? null : Y(v));
     for (const [k, [, v, c]] of items.entries()) if (v != null && xe >= M.l) {
       ctx.fillStyle = c; ctx.globalAlpha = 0.25; ctx.beginPath(); ctx.arc(xe, ys[k], 10, 0, 7); ctx.fill();   // halo
