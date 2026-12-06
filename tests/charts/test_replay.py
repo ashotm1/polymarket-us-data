@@ -44,19 +44,26 @@ def test_fills_from_business_days(tmp_path):
     d = os.path.join(tmp_path, "derived", "fills")
     os.makedirs(d)
     day = datetime.fromtimestamp(START, timezone.utc).strftime("%Y-%m-%d")
-    pq.write_table(pa.table({"slug": [SLUG, SLUG, "other"], "t": [START + 10, START + 9000, START + 11],
-                             "price": [0.52, 0.55, 0.3], "qty": [5.0, 1.0, 2.0],
-                             "taker": pa.array([1, -1, 0], pa.int8())}), os.path.join(d, day + ".parquet"))
-    assert replay.fills(SLUG, START, START + 3600, data=str(tmp_path)) == [[START + 10, 0.52, 5.0, 1]]
+    pq.write_table(pa.table({"slug": [SLUG, SLUG, SLUG, SLUG, "other"],
+                             "t": [START + 10, START + 9000, START + 5, START + 5, START + 11],
+                             "price": [0.52, 0.55, 0.60, 0.59, 0.3], "qty": [5.0, 1.0, 3.0, 2.0, 2.0],
+                             "taker": pa.array([1, -1, 1, 0, 0], pa.int8()),
+                             "in_ws": [True, True, True, False, False],
+                             "taker_intent": ["BUY_LONG", "BUY_SHORT", "SELL_SHORT", "", ""]}),
+                   os.path.join(d, day + ".parquet"))
+    # in time order, the tape's order kept within one time (0.60 before 0.59), out-of-span and other markets left out
+    assert replay.fills(SLUG, START, START + 3600, data=str(tmp_path)) == [
+        [START + 5, 0.60, 3.0, 1, True, "SELL_SHORT"], [START + 5, 0.59, 2.0, 0, False, ""],
+        [START + 10, 0.52, 5.0, 1, True, "BUY_LONG"]]
 
 
 def test_pack_and_write(tmp_path):
     case = {"id": "e1", "label": "1. A vs B", "t0": START, "moment": START + 60, "yes_name": "A", "no_name": "B",
             "focus_yes": False, "book": [[START + 1, [490], [100], [520], [300]]],
-            "fills": [[START + 2, 0.515, 2.5, -1]], "score": [[START + 3, "0-0:15-0", "point", 1]],
+            "fills": [[START + 2, 0.515, 2.5, -1, True, "BUY_SHORT"]], "score": [[START + 3, "0-0:15-0", "point", 1]],
             "marks": [[START + 60, 0.52, 10.0, "BUY_SHORT", "taker", True]], "gaps": [[START + 70, START + 200]]}
     p = replay.pack(case)
-    assert p["moment_ms"] == 60000 and p["book"][0][0] == 1000 and p["fills"][0] == [2000, 515, 250, -1]
+    assert p["moment_ms"] == 60000 and p["book"][0][0] == 1000 and p["fills"][0] == [2000, 515, 250, -1, 1, "BUY_SHORT"]
     assert p["marks"][0][:3] == [60000, 520, 1000] and p["gaps"] == [[70000, 200000]]
     assert p["start_ms"] == 1000 and p["end_ms"] == 60000
     page = replay.write(str(tmp_path), "b1", [case])

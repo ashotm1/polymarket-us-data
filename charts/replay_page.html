@@ -52,9 +52,12 @@
       <canvas id="ladder"></canvas>
       <div id="tempo"></div>
     </div>
-    <div id="appside" class="muted">App view: each player's ask, as the app draws it, and the score.<br>
+    <div id="appside" class="muted">App view: the chart window as the app draws it: each player's ask and price, and
+      the trade ticker (fills the websocket sent, $1 or more; the app showed no hidden fill, 1 of 1 checked). The
+      ticker is drawn at the trade's time; the app showed it 1-2 s later.<br><br>
       Full view adds the book ladder, every trade (dot size = contracts; green = taker bought the player in focus,
-      red = sold), the bid and the real levels (best price with at least 10 contracts).</div>
+      red = sold; hollow = hidden, not seen live), the bid and the real levels (best price with at least 10
+      contracts), and the score changes.</div>
   </div>
 </div>
 <div id="controls">
@@ -177,10 +180,25 @@ function fit(cv) {
   if (cv.width !== Math.round(r.width * d) || cv.height !== Math.round(r.height * d)) { cv.width = Math.round(r.width * d); cv.height = Math.round(r.height * d); }
   const ctx = cv.getContext("2d"); ctx.setTransform(d, 0, 0, d, 0, 0); return [ctx, r.width, r.height];
 }
-const M = { l: 52, r: 12, t: 26, b: 24 };
+const MF = { l: 52, r: 12, t: 26, b: 24 };      // full view
+const MA = { l: 12, r: 150, t: 16, b: 20 };     // app view: room on the right for each player's name and price
+let M = MF;
+const COL_YES = "#9aa0a6", COL_NO = "#ff3b30";  // app view: one colour per player, as the app draws them
+const TICK_MS = 3500;                           // how long a ticker amount stays on screen
 let G = null;   // geometry of the last chart draw, for the mouse
+// The app's ticker amount for a fill: the taker's dollars (qty x price paid for a buy, x price received for a sale),
+// matched on 6 ticks of a recording (2026-12-06); fills the websocket never sent show no tick, nor under $1.
+function tickerUsd(f) {
+  const [, p, q, tk, inws, it] = f;
+  if (!inws) return 0;
+  const pr = p / 1000, qq = q / 100;
+  if (it === "BUY_LONG" || it === "SELL_LONG") return qq * pr;
+  if (it === "BUY_SHORT" || it === "SELL_SHORT") return qq * (1 - pr);
+  return qq * (tk === 1 ? pr : 1 - pr);         // taker without an intent: priced on the side it moved toward
+}
 function draw() {
   const [ctx, W, H] = fit(chart);
+  M = S.full ? MF : MA;
   ctx.clearRect(0, 0, W, H);
   const pw = W - M.l - M.r, ph = H - M.t - M.b;
   const t1 = S.viewEnd, t0 = t1 - S.viewW, tmax = Math.min(S.tp, S.limit);
@@ -199,7 +217,8 @@ function draw() {
   const series = S.full
     ? [["ask", r => r.ask, "#4fc3f7", [], 1.6], ["bid", r => r.bid, "#4fc3f7", [5, 3], 1.2],
        ["rask", r => r.rask, "#81d4fa", [1, 3], 1], ["rbid", r => r.rbid, "#81d4fa", [1, 3], 1]]
-    : [["ask", r => r.ask, "#4fc3f7", [], 1.8], ["opp", r => r.bid == null ? null : 1000 - r.bid, "#ff9e6b", [], 1.8]];
+    : [["ask", r => r.ask, S.focusYes ? COL_YES : COL_NO, [], 2.2],
+       ["opp", r => r.bid == null ? null : 1000 - r.bid, S.focusYes ? COL_NO : COL_YES, [], 2.2]];
   // y range from what is drawn
   let lo = Infinity, hi = -Infinity;
   for (const r of rows) for (const sr of series) { const v = sr[1](r); if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }
@@ -213,15 +232,16 @@ function draw() {
   // grid and axes
   ctx.font = "11px system-ui, sans-serif"; ctx.fillStyle = "#7d838d"; ctx.strokeStyle = "#22262c"; ctx.lineWidth = 1;
   const yStep = [5, 10, 20, 50, 100].find(s => (hi - lo) / s <= 8) || 100;
-  for (let p = Math.ceil(lo / yStep) * yStep; p <= hi; p += yStep) {
+  if (S.full) for (let p = Math.ceil(lo / yStep) * yStep; p <= hi; p += yStep) {
     const y = Y(p); ctx.beginPath(); ctx.moveTo(M.l, y); ctx.lineTo(W - M.r, y); ctx.stroke();
     ctx.textAlign = "right"; ctx.fillText(cents(p), M.l - 6, y + 4);
   }
   const xStep = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200].map(s => s * 1000).find(s => S.viewW / s <= 9) || 7200000;
   ctx.textAlign = "center";
   for (let t = Math.ceil(t0 / xStep) * xStep; t <= t1; t += xStep) {
-    const x = X(t); ctx.beginPath(); ctx.moveTo(x, M.t); ctx.lineTo(x, H - M.b); ctx.stroke();
-    ctx.fillText(hms(t), x, H - 7);
+    const x = X(t);
+    if (S.full) { ctx.beginPath(); ctx.moveTo(x, M.t); ctx.lineTo(x, H - M.b); ctx.stroke(); }
+    ctx.fillStyle = S.full ? "#7d838d" : "#3f444c"; ctx.fillText(hms(t), x, H - 7);
   }
   // recorder gaps
   for (const [a, b] of C.gaps) {
@@ -232,7 +252,7 @@ function draw() {
   // score lines
   const s0 = Math.max(0, bis(ST, t0)), s1 = bis(ST, tmax);
   let lastLabel = -1e9;
-  for (let i = s0; i <= s1 && i >= 0; i++) {
+  if (S.full) for (let i = s0; i <= s1 && i >= 0; i++) {
     const [t, line, step] = C.score[i]; if (t < t0) continue;
     const x = X(t);
     if (step === "point" || step === "other") {
@@ -256,7 +276,8 @@ function draw() {
       const v = fn(r); if (v == null) { on = false; continue; }
       const y = Y(v);
       if (!on) { ctx.moveTo(X(r.t), y); on = true; } else ctx.lineTo(X(r.t), y);
-      ctx.lineTo(X(r.t2), y);
+      if (S.full) ctx.lineTo(X(r.t2), y);     // full view: steps; app view: point to point, as the app joins them
+      else if (r === rows[rows.length - 1]) ctx.lineTo(X(r.t2), y);
     }
     ctx.stroke(); ctx.setLineDash([]); ctx.lineWidth = 1;
   }
@@ -264,9 +285,44 @@ function draw() {
   if (S.full) for (let i = f0; i <= f1 && i >= 0; i++) {
     const [t, p, q, tk] = C.fills[i]; if (t < t0) continue;
     const boughtFocus = S.focusYes ? tk === 1 : tk === -1, soldFocus = S.focusYes ? tk === -1 : tk === 1;
-    ctx.fillStyle = boughtFocus ? "rgba(102,187,106,0.75)" : soldFocus ? "rgba(239,83,80,0.75)" : "rgba(170,170,170,0.6)";
+    const color = boughtFocus ? "rgba(102,187,106,0.75)" : soldFocus ? "rgba(239,83,80,0.75)" : "rgba(170,170,170,0.6)";
     const r = 1.5 + 1.6 * Math.log10(1 + q / 100);
-    ctx.beginPath(); ctx.arc(X(t), Y(fp(p)), r, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(X(t), Y(fp(p)), r, 0, 7);
+    if (C.fills[i][4]) { ctx.fillStyle = color; ctx.fill(); }               // on the websocket: seen live
+    else { ctx.strokeStyle = color; ctx.lineWidth = 1.2; ctx.stroke(); ctx.lineWidth = 1; }   // hidden: hollow
+  }
+  // app view: a dot at each line's end, each player's name and price on the right, the ticker on the left
+  if (!S.full && rows.length) {
+    const last = rows[rows.length - 1], [me, opp] = names(), xe = X(tmax);
+    const items = [[me, last.ask, S.focusYes ? COL_YES : COL_NO], [opp, last.bid == null ? null : 1000 - last.bid, S.focusYes ? COL_NO : COL_YES]];
+    const ys = items.map(([, v]) => v == null ? null : Y(v));
+    for (const [k, [, v, c]] of items.entries()) if (v != null && xe >= M.l) {
+      ctx.fillStyle = c; ctx.globalAlpha = 0.25; ctx.beginPath(); ctx.arc(xe, ys[k], 10, 0, 7); ctx.fill();   // halo
+      ctx.globalAlpha = 1; ctx.beginPath(); ctx.arc(xe, ys[k], 4.5, 0, 7); ctx.fill();
+    }
+    if (ys[0] != null && ys[1] != null && Math.abs(ys[0] - ys[1]) < 58) {
+      const mid = (ys[0] + ys[1]) / 2, s = ys[0] <= ys[1] ? -1 : 1; ys[0] = mid + s * 29; ys[1] = mid - s * 29;
+    }
+    items.forEach(([name, v, c], k) => {
+      if (v == null) return;
+      const x = W - M.r + 12, y = clamp(ys[k], M.t + 16, H - M.b - 20);
+      ctx.fillStyle = c; ctx.textAlign = "left";
+      ctx.globalAlpha = 0.85; ctx.font = "13px system-ui, sans-serif"; ctx.fillText(name, x, y - 12);
+      ctx.globalAlpha = 1; ctx.font = "bold 28px system-ui, sans-serif"; ctx.fillText(Math.round(v / 10) + "%", x, y + 18);
+    });
+    const ticks = [];
+    for (let i = f1; i >= 0 && FT[i] > tmax - TICK_MS && ticks.length < 6; i--) {
+      const usd = tickerUsd(C.fills[i]);
+      if (usd >= 1) ticks.push([FT[i], usd, C.fills[i][3] === 1]);
+    }
+    ctx.font = "bold 16px system-ui, sans-serif"; ctx.textAlign = "left";
+    const base = M.t + ph * 0.8;
+    ticks.forEach(([t, usd, towardYes], k) => {         // newest at the bottom, older ones above it, fading
+      ctx.globalAlpha = clamp(1 - (tmax - t) / TICK_MS, 0, 1);
+      ctx.fillStyle = towardYes ? COL_YES : COL_NO;
+      ctx.fillText("+$" + Math.round(usd), M.l + 16, base - k * 22);
+    });
+    ctx.globalAlpha = 1; ctx.font = "11px system-ui, sans-serif";
   }
   // the user's own fills
   const m0 = Math.max(0, bis(MT, t0 - 1)), m1 = bis(MT, tmax);
@@ -306,11 +362,11 @@ function draw() {
       ctx.fillText(hms(t) + " (" + rel(t) + ")  " + (p / 10).toFixed(1) + "c", Math.min(mx + 8, W - 190), Math.max(my - 8, M.t + 12));
     }
   }
-  // legend
-  const [me, opp] = names();
-  ctx.textAlign = "left"; ctx.font = "12px system-ui, sans-serif";
-  ctx.fillStyle = "#4fc3f7"; ctx.fillText(me + (S.full ? " ask / bid" : " ask"), M.l + 6, M.t + 14);
-  if (!S.full) { ctx.fillStyle = "#ff9e6b"; ctx.fillText(opp + " ask", M.l + 6, M.t + 30); }
+  // legend (full view; the app view names the lines on the right)
+  if (S.full) {
+    ctx.textAlign = "left"; ctx.font = "12px system-ui, sans-serif";
+    ctx.fillStyle = "#4fc3f7"; ctx.fillText(names()[0] + " ask / bid", M.l + 6, M.t + 14);
+  }
 }
 
 function scoreAt(t) { const i = bis(ST, t); return i >= 0 ? C.score[i] : null; }
@@ -352,14 +408,23 @@ function drawLadder() {
   ctx.fillStyle = "#aab0b9"; ctx.fillText(me + ": asks above, bids below (contracts)", 4, 11);
   // tempo
   const cnt = w => i - bis(BT, t - w);
-  const fills = w => { let n = 0, q = 0, b = 0; for (let k = bis(FT, t); k >= 0 && FT[k] > t - w; k--) { n++; q += C.fills[k][2]; if ((C.fills[k][3] === 1) === S.focusYes && C.fills[k][3] !== 0) b += C.fills[k][2]; } return [n, q / 100, b / 100]; };
-  const [n30, q30, b30] = fills(30000);
+  const fills = w => {
+    let n = 0, q = 0, b = 0, hn = 0, hq = 0;
+    for (let k = bis(FT, t); k >= 0 && FT[k] > t - w; k--) {
+      const f = C.fills[k];
+      if (f[4]) { n++; q += f[2]; } else { hn++; hq += f[2]; }
+      if ((f[3] === 1) === S.focusYes && f[3] !== 0) b += f[2];
+    }
+    return [n, q / 100, hn, hq / 100, b / 100];
+  };
+  const [n30, q30, hn30, hq30, b30] = fills(30000);
   const ri = realIdx(s.bs), ra = realIdx(s.as);
   $("tempo").textContent =
     "last update      " + ((t - BT[i]) / 1000).toFixed(1) + " s ago\n" +
     "book updates     " + cnt(5000) + " in 5 s, " + cnt(30000) + " in 30 s\n" +
-    "fills (30 s)     " + n30 + ", " + q30.toFixed(0) + " contracts\n" +
-    "  bought " + me.split(" ").slice(-1)[0] + "      " + b30.toFixed(0) + " contracts\n" +
+    "fills (30 s)     " + n30 + " seen live, " + q30.toFixed(0) + " contracts\n" +
+    "  hidden         " + hn30 + ", " + hq30.toFixed(0) + " contracts\n" +
+    "  bought " + me.split(" ").slice(-1)[0] + "      " + b30.toFixed(0) + " contracts (all)\n" +
     "real levels      " + (ri >= 0 ? cents(s.bp[ri]) : "-") + " / " + (ra >= 0 ? cents(s.ap[ra]) : "-") + " (>= 10)";
 }
 function status() {

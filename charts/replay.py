@@ -76,24 +76,29 @@ def book_messages(slug: str, t0: float, t1: float, data: str = DATA) -> tuple[li
 
 
 def fills(slug: str, t0: float, t1: float, data: str = DATA) -> list[list[Any]]:
-    """Every fill of `slug` with its time in [t0, t1]: [time s, YES price, qty, taker], from the business-day files
-    around the span (a business day runs from 17:00 New York the day before)."""
+    """Every fill of `slug` with its time in [t0, t1]: [time s, YES price, qty, taker, on the websocket (bool), the
+    taker's intent ("" when not on the websocket)], in the tape's order (fills of one sweep share a time), from the
+    business-day files around the span (a business day runs from 17:00 New York the day before). The app's trade
+    ticker shows only the websocket's fills (memory: 1 of 1 hidden fills checked showed no tick)."""
     days = {datetime.fromtimestamp(x, timezone.utc).strftime("%Y-%m-%d") for x in np.arange(t0 - 86400, t1 + 2 * 86400, 86400)}
     out = []
     for path in sorted(glob.glob(os.path.join(data, "derived", "fills", "*.parquet"))):
         if os.path.basename(path)[:10] not in days:
             continue
-        t = pq.read_table(path, columns=["t", "price", "qty", "taker"], filters=[("slug", "==", slug)])
+        t = pq.read_table(path, columns=["t", "price", "qty", "taker", "in_ws", "taker_intent"],
+                          filters=[("slug", "==", slug)])
         for r in t.to_pylist():
             if t0 <= r["t"] <= t1:
-                out.append([float(r["t"]), r["price"], r["qty"], int(r["taker"])])
-    return sorted(out)
+                out.append([float(r["t"]), r["price"], r["qty"], int(r["taker"]), bool(r["in_ws"]),
+                            r["taker_intent"] or ""])
+    return sorted(out, key=lambda f: f[0])
 
 
 def pack(case: dict[str, Any]) -> dict[str, Any]:
     """Times to ms from t0 and numbers to integers. The case holds t0 and moment (unix s), and lists book
-    ([t, bid px, bid sz, ask px, ask sz], prices already packed), fills ([t, price, qty, taker]), score
-    ([t, line, step, next server: 1 YES, 0 NO, None]), marks ([t, YES price, qty, kind, role, entry]) and gaps."""
+    ([t, bid px, bid sz, ask px, ask sz], prices already packed), fills ([t, price, qty, taker, on the websocket,
+    taker intent]), score ([t, line, step, next server: 1 YES, 0 NO, None]), marks ([t, YES price, qty, kind, role,
+    entry]) and gaps."""
     t0 = case["t0"]
 
     def ms(x: float) -> int:
@@ -101,7 +106,7 @@ def pack(case: dict[str, Any]) -> dict[str, Any]:
     out = {k: v for k, v in case.items() if k not in ("book", "fills", "score", "marks", "gaps")}
     out["moment_ms"] = ms(case["moment"])
     out["book"] = [[ms(m[0])] + m[1:] for m in case["book"]]
-    out["fills"] = [[ms(f[0]), px(f[1]), sz(f[2]), f[3]] for f in case["fills"]]
+    out["fills"] = [[ms(f[0]), px(f[1]), sz(f[2]), f[3], int(f[4]), f[5]] for f in case["fills"]]
     out["score"] = [[ms(s[0])] + list(s[1:]) for s in case["score"]]
     out["marks"] = [[ms(m[0]), px(m[1]), sz(m[2])] + list(m[3:]) for m in case["marks"]]
     out["gaps"] = [[ms(a), ms(b)] for a, b in case["gaps"]]
