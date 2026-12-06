@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Replay</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif; background: #121417; color: #d8dbe0; }
+  button, select, input, textarea { font: inherit; color: inherit; }
+  button, select { background: #23272e; border: 1px solid #3a3f48; border-radius: 4px; padding: 3px 8px; cursor: pointer; }
+  button:hover { background: #2d323a; }
+  button:disabled { opacity: .4; cursor: default; }
+  button.on { background: #35506b; border-color: #4f7aa3; }
+  #top { display: flex; gap: 10px; align-items: center; padding: 6px 10px; background: #191c21; border-bottom: 1px solid #2a2e35; flex-wrap: wrap; }
+  #title { font-weight: 600; }
+  #entry { color: #f2c94c; }
+  #wrap { display: flex; }
+  #chartbox { flex: 1; position: relative; min-width: 0; }
+  #chart { width: 100%; height: 58vh; display: block; cursor: crosshair; }
+  #side { width: 300px; border-left: 1px solid #2a2e35; padding: 6px 8px; overflow: auto; height: 58vh; }
+  #ladder { width: 100%; height: 330px; display: block; }
+  #tempo { font-variant-numeric: tabular-nums; white-space: pre; color: #aab0b9; margin-top: 4px; }
+  #now { font-variant-numeric: tabular-nums; margin-bottom: 6px; }
+  #controls { display: flex; gap: 6px; align-items: center; padding: 6px 10px; background: #191c21; border-top: 1px solid #2a2e35; border-bottom: 1px solid #2a2e35; flex-wrap: wrap; }
+  #seek { flex: 1; min-width: 200px; }
+  #status { padding: 4px 10px; color: #aab0b9; font-variant-numeric: tabular-nums; }
+  #notes { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; padding: 8px 10px; }
+  #notes label { display: block; color: #aab0b9; margin-bottom: 2px; }
+  #notes textarea { width: 100%; height: 64px; background: #1b1e23; border: 1px solid #3a3f48; border-radius: 4px; padding: 4px; resize: vertical; }
+  .checks label { display: inline-block; margin-right: 10px; color: #d8dbe0 !important; }
+  #notebar { display: flex; gap: 8px; align-items: center; padding: 0 10px 10px; }
+  #saved { color: #7fbf7f; }
+  .muted { color: #7d838d; }
+  kbd { background: #23272e; border: 1px solid #3a3f48; border-radius: 3px; padding: 0 4px; font-size: 11px; }
+</style>
+</head>
+<body>
+<div id="top">
+  <select id="caseSel" title="Case"></select>
+  <span id="title"></span>
+  <span id="entry"></span>
+  <span style="flex:1"></span>
+  <button id="viewBtn" title="Full view: book ladder, every trade, real levels (F)">Full view</button>
+  <button id="focusBtn" title="Draw from the other player's side">Flip side</button>
+</div>
+<div id="wrap">
+  <div id="chartbox"><canvas id="chart"></canvas></div>
+  <div id="side">
+    <div id="now"></div>
+    <div id="fullside">
+      <canvas id="ladder"></canvas>
+      <div id="tempo"></div>
+    </div>
+    <div id="appside" class="muted">App view: each player's ask, as the app draws it, and the score.<br>
+      Full view adds the book ladder, every trade (dot size = contracts; green = taker bought the player in focus,
+      red = sold), the bid and the real levels (best price with at least 10 contracts).</div>
+  </div>
+</div>
+<div id="controls">
+  <button id="b30" title="Back 30 s (Shift+Left)">-30s</button>
+  <button id="b10" title="Back 10 s (Left)">-10s</button>
+  <button id="playBtn" title="Play / pause (Space)">Play</button>
+  <button id="stopBtn" title="Back to the moment (S)">Stop</button>
+  <button id="f10" title="Forward 10 s (Right)">+10s</button>
+  <select id="speedSel" title="Speed (+ / -)">
+    <option value="0.25">0.25x</option><option value="0.5">0.5x</option><option value="1" selected>1x</option>
+    <option value="2">2x</option><option value="5">5x</option><option value="10">10x</option><option value="30">30x</option>
+  </select>
+  <select id="winSel" title="Window">
+    <option value="30000">30 s</option><option value="60000">1 min</option><option value="120000">2 min</option>
+    <option value="300000">5 min</option><option value="600000" selected>10 min</option><option value="1800000">30 min</option>
+    <option value="0">whole</option>
+  </select>
+  <label><input type="checkbox" id="followChk" checked> follow</label>
+  <input type="range" id="seek" min="0" max="1" step="100" value="0">
+  <span id="clock" class="muted"></span>
+</div>
+<div id="status"></div>
+<div id="notes">
+  <div><label>Why did you enter here?</label><textarea id="n_why"></textarea></div>
+  <div><label>Exit plan at the time</label><textarea id="n_exit"></textarea></div>
+  <div><label>Full view: anything new you see (an idea, not how you traded live)</label><textarea id="n_full"></textarea></div>
+  <div class="checks"><label>What did you look at?</label>
+    <label><input type="checkbox" value="chart"> chart</label><label><input type="checkbox" value="score"> score</label>
+    <label><input type="checkbox" value="book"> book</label><label><input type="checkbox" value="trades"> trade list</label>
+    <label><input type="checkbox" value="video"> stream</label><label><input type="checkbox" value="other"> other</label>
+  </div>
+  <div><label>Do you remember how this trade ended?</label>
+    <select id="n_remember"><option value="">-</option><option>no</option><option>partly</option><option>yes</option></select></div>
+  <div class="muted">Keys: <kbd>Space</kbd> play, <kbd>Left</kbd>/<kbd>Right</kbd> 10 s (<kbd>Shift</kbd> 30 s), <kbd>S</kbd> back to
+    the moment, <kbd>F</kbd> full view, <kbd>+</kbd>/<kbd>-</kbd> speed. Drag to pan, wheel to zoom, double-click to move the playhead.</div>
+</div>
+<div id="notebar">
+  <button id="saveBtn">Save notes</button>
+  <button id="revealBtn" title="Unlocks after the notes are saved; recorded">Show full match</button>
+  <button id="csvBtn">Export CSV</button>
+  <span id="saved"></span>
+</div>
+<script>
+"use strict";
+const CASES = /*CASES*/[];
+const BATCH = /*BATCH*/"";
+const KEY = "replay:" + BATCH + ":";
+const REAL = 1000;                 // a real level: at least 10 contracts (sizes are in hundredths)
+const $ = id => document.getElementById(id);
+const chart = $("chart"), ladder = $("ladder");
+let C = null, BT = null, FT = null, ST = null, MT = null;
+const S = { tp: 0, limit: 0, play: false, speed: 1, viewW: 600000, viewEnd: 0, follow: true, full: false,
+            focusYes: true, last: 0, dirty: true, mouse: null, drag: null };
+
+// ---------- helpers ----------
+function bis(a, t) { let lo = 0, hi = a.length - 1, r = -1; while (lo <= hi) { const m = (lo + hi) >> 1; if (a[m] <= t) { r = m; lo = m + 1; } else hi = m - 1; } return r; }
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+function cents(p) { const c = p / 10; return (Math.abs(c - Math.round(c)) < 1e-9 ? c.toFixed(0) : c.toFixed(1)) + "c"; }
+function flipLine(s) { return s ? s.replace(/(\w+)-(\w+)/g, "$2-$1") : s; }
+function fp(p) { return S.focusYes ? p : 1000 - p; }          // a YES price in the focus player's terms
+function sides(m) {                                            // best first, in focus terms
+  if (S.focusYes) return { bp: m[1], bs: m[2], ap: m[3], as: m[4] };
+  return { bp: m[3].map(p => 1000 - p), bs: m[4], ap: m[1].map(p => 1000 - p), as: m[2] };
+}
+function realIdx(sizes) { for (let i = 0; i < sizes.length; i++) if (sizes[i] >= REAL) return i; return -1; }
+function clockOf(ms) { return new Date(C.t0 * 1000 + ms); }
+function hms(ms) { const d = clockOf(ms); return d.toLocaleTimeString([], { hour12: false }); }
+function rel(ms) { const s = Math.round((ms - C.moment_ms) / 1000), a = Math.abs(s);
+  return (s < 0 ? "-" : "+") + Math.floor(a / 60) + ":" + String(a % 60).padStart(2, "0"); }
+function names() { return S.focusYes ? [C.yes_name, C.no_name] : [C.no_name, C.yes_name]; }
+
+// ---------- saved notes ----------
+function saved(id) { try { return JSON.parse(localStorage.getItem(KEY + (id || C.id)) || "{}"); } catch (e) { return {}; } }
+function store(o) { localStorage.setItem(KEY + C.id, JSON.stringify(o)); }
+function formValues() {
+  return { why: $("n_why").value, exitplan: $("n_exit").value, fullnotes: $("n_full").value, remember: $("n_remember").value,
+           looked: [...document.querySelectorAll(".checks input:checked")].map(x => x.value).join(";") };
+}
+function fillForm(st) {
+  $("n_why").value = st.why || ""; $("n_exit").value = st.exitplan || ""; $("n_full").value = st.fullnotes || "";
+  $("n_remember").value = st.remember || "";
+  const lk = (st.looked || "").split(";");
+  document.querySelectorAll(".checks input").forEach(x => x.checked = lk.includes(x.value));
+  $("revealBtn").disabled = !st.saved_at || !!st.revealed_at;
+  $("saved").textContent = st.saved_at ? "saved " + st.saved_at.slice(0, 16).replace("T", " ") + (st.revealed_at ? " · full match shown" : "") : "";
+}
+
+// ---------- loading ----------
+function loadCase(id) {
+  const go = () => init(window.CASEDATA[id]);
+  if (window.CASEDATA && window.CASEDATA[id]) return go();
+  const s = document.createElement("script");
+  s.src = "cases/" + id + ".js"; s.onload = go; s.onerror = () => alert("Could not load case " + id);
+  document.body.appendChild(s);
+}
+function init(c) {
+  C = c; S.focusYes = c.focus_yes; S.play = false; $("playBtn").textContent = "Play";
+  BT = Float64Array.from(c.book, m => m[0]); FT = Float64Array.from(c.fills, f => f[0]);
+  ST = Float64Array.from(c.score, s => s[0]); MT = Float64Array.from(c.marks, m => m[0]);
+  const st = saved();
+  S.limit = st.revealed_at ? c.end_ms : c.moment_ms;
+  S.tp = c.moment_ms; setWindow(+$("winSel").value);
+  fillForm(st); header(); setSeek(); S.dirty = true;
+}
+function header() {
+  const [me, opp] = names();
+  $("title").textContent = me + " vs " + opp + " · " + (C.league || "") + " · " + (C.date || "");
+  $("entry").textContent = C.entry || "";
+}
+function setSeek() { const k = $("seek"); k.min = C.start_ms; k.max = S.limit; k.value = S.tp; }
+function setWindow(w) {
+  S.viewW = w > 0 ? w : Math.max(60000, C.end_ms - C.start_ms);
+  S.viewEnd = w > 0 ? S.tp + 0.08 * S.viewW : C.start_ms + S.viewW;
+  S.dirty = true;
+}
+
+// ---------- drawing ----------
+function fit(cv) {
+  const r = cv.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+  if (cv.width !== Math.round(r.width * d) || cv.height !== Math.round(r.height * d)) { cv.width = Math.round(r.width * d); cv.height = Math.round(r.height * d); }
+  const ctx = cv.getContext("2d"); ctx.setTransform(d, 0, 0, d, 0, 0); return [ctx, r.width, r.height];
+}
+const M = { l: 52, r: 12, t: 26, b: 24 };
+let G = null;   // geometry of the last chart draw, for the mouse
+function draw() {
+  const [ctx, W, H] = fit(chart);
+  ctx.clearRect(0, 0, W, H);
+  const pw = W - M.l - M.r, ph = H - M.t - M.b;
+  const t1 = S.viewEnd, t0 = t1 - S.viewW, tmax = Math.min(S.tp, S.limit);
+  const X = t => M.l + (t - t0) / S.viewW * pw;
+  // visible book messages, from the one in force at t0 to the last at or before tmax
+  const i0 = Math.max(0, bis(BT, t0)), i1 = bis(BT, tmax);
+  const rows = [];
+  for (let i = i0; i <= i1 && i >= 0; i++) {
+    const s = sides(C.book[i]);
+    const ri = realIdx(s.bs), ra = realIdx(s.as);
+    rows.push({ t: Math.max(BT[i], t0), t2: i < i1 ? Math.min(BT[i + 1], tmax) : tmax,
+      ask: s.ap.length ? s.ap[0] : null, bid: s.bp.length ? s.bp[0] : null,
+      rbid: ri >= 0 ? s.bp[ri] : null, rask: ra >= 0 ? s.ap[ra] : null });
+  }
+  // series: app view = both players' asks; full view = the focus player's ask, bid and real levels
+  const series = S.full
+    ? [["ask", r => r.ask, "#4fc3f7", [], 1.6], ["bid", r => r.bid, "#4fc3f7", [5, 3], 1.2],
+       ["rask", r => r.rask, "#81d4fa", [1, 3], 1], ["rbid", r => r.rbid, "#81d4fa", [1, 3], 1]]
+    : [["ask", r => r.ask, "#4fc3f7", [], 1.8], ["opp", r => r.bid == null ? null : 1000 - r.bid, "#ff9e6b", [], 1.8]];
+  // y range from what is drawn
+  let lo = Infinity, hi = -Infinity;
+  for (const r of rows) for (const sr of series) { const v = sr[1](r); if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }
+  const f0 = Math.max(0, bis(FT, t0 - 1)), f1 = bis(FT, tmax);
+  if (S.full) for (let i = f0; i <= f1 && i >= 0; i++) { if (FT[i] < t0) continue; const v = fp(C.fills[i][1]); lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  if (!isFinite(lo)) { lo = 400; hi = 600; }
+  const pad = Math.max(10, (hi - lo) * 0.08); lo = clamp(lo - pad, 0, 1000); hi = clamp(hi + pad, 0, 1000);
+  if (hi - lo < 40) { const m = (hi + lo) / 2; lo = clamp(m - 20, 0, 1000); hi = clamp(m + 20, 0, 1000); }
+  const Y = p => M.t + (hi - p) / (hi - lo) * ph;
+  G = { t0, X, Y, pw, ph, lo, hi, W, H };
+  // grid and axes
+  ctx.font = "11px system-ui, sans-serif"; ctx.fillStyle = "#7d838d"; ctx.strokeStyle = "#22262c"; ctx.lineWidth = 1;
+  const yStep = [5, 10, 20, 50, 100].find(s => (hi - lo) / s <= 8) || 100;
+  for (let p = Math.ceil(lo / yStep) * yStep; p <= hi; p += yStep) {
+    const y = Y(p); ctx.beginPath(); ctx.moveTo(M.l, y); ctx.lineTo(W - M.r, y); ctx.stroke();
+    ctx.textAlign = "right"; ctx.fillText(cents(p), M.l - 6, y + 4);
+  }
+  const xStep = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200].map(s => s * 1000).find(s => S.viewW / s <= 9) || 7200000;
+  ctx.textAlign = "center";
+  for (let t = Math.ceil(t0 / xStep) * xStep; t <= t1; t += xStep) {
+    const x = X(t); ctx.beginPath(); ctx.moveTo(x, M.t); ctx.lineTo(x, H - M.b); ctx.stroke();
+    ctx.fillText(hms(t), x, H - 7);
+  }
+  // recorder gaps
+  for (const [a, b] of C.gaps) {
+    if (b < t0 || a > t1) continue;
+    ctx.fillStyle = "rgba(120,120,120,0.18)"; ctx.fillRect(X(Math.max(a, t0)), M.t, X(Math.min(b, t1)) - X(Math.max(a, t0)), ph);
+    ctx.fillStyle = "#8a9099"; ctx.textAlign = "left"; ctx.fillText("no recording", X(Math.max(a, t0)) + 4, M.t + 12);
+  }
+  // score lines
+  const s0 = Math.max(0, bis(ST, t0)), s1 = bis(ST, tmax);
+  let lastLabel = -1e9;
+  for (let i = s0; i <= s1 && i >= 0; i++) {
+    const [t, line, step] = C.score[i]; if (t < t0) continue;
+    const x = X(t);
+    if (step === "point" || step === "other") {
+      ctx.strokeStyle = "rgba(255,255,255,0.28)"; ctx.beginPath(); ctx.moveTo(x, H - M.b - 7); ctx.lineTo(x, H - M.b); ctx.stroke();
+      continue;
+    }
+    ctx.strokeStyle = step === "set" || step === "end" ? "rgba(242,201,76,0.45)" : "rgba(255,255,255,0.16)";
+    ctx.lineWidth = step === "set" || step === "end" ? 2 : 1;
+    ctx.beginPath(); ctx.moveTo(x, M.t); ctx.lineTo(x, H - M.b); ctx.stroke(); ctx.lineWidth = 1;
+    if (x - lastLabel > 70) {
+      const txt = (S.focusYes ? line : flipLine(line) || "").replace(/:0-0$/, "");
+      ctx.fillStyle = step === "set" || step === "end" ? "#f2c94c" : "#aab0b9"; ctx.textAlign = "left";
+      ctx.fillText(txt, x + 3, M.t - 9); lastLabel = x;
+    }
+  }
+  // price lines (steps: each message holds until the next)
+  for (const [, fn, color, dash, width] of series) {
+    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash); ctx.beginPath();
+    let on = false;
+    for (const r of rows) {
+      const v = fn(r); if (v == null) { on = false; continue; }
+      const y = Y(v);
+      if (!on) { ctx.moveTo(X(r.t), y); on = true; } else ctx.lineTo(X(r.t), y);
+      ctx.lineTo(X(r.t2), y);
+    }
+    ctx.stroke(); ctx.setLineDash([]); ctx.lineWidth = 1;
+  }
+  // every trade (full view)
+  if (S.full) for (let i = f0; i <= f1 && i >= 0; i++) {
+    const [t, p, q, tk] = C.fills[i]; if (t < t0) continue;
+    const boughtFocus = S.focusYes ? tk === 1 : tk === -1, soldFocus = S.focusYes ? tk === -1 : tk === 1;
+    ctx.fillStyle = boughtFocus ? "rgba(102,187,106,0.75)" : soldFocus ? "rgba(239,83,80,0.75)" : "rgba(170,170,170,0.6)";
+    const r = 1.5 + 1.6 * Math.log10(1 + q / 100);
+    ctx.beginPath(); ctx.arc(X(t), Y(fp(p)), r, 0, 7); ctx.fill();
+  }
+  // the user's own fills
+  const m0 = Math.max(0, bis(MT, t0 - 1)), m1 = bis(MT, tmax);
+  for (let i = m0; i <= m1 && i >= 0; i++) {
+    const [t, p, q, kind, role, isEntry] = C.marks[i]; if (t < t0) continue;
+    const buyYes = kind === "BUY_LONG" || kind === "SELL_SHORT";      // the order adds YES (or sheds NO)
+    const up = S.focusYes ? buyYes : !buyYes;
+    const x = X(t), y = Y(fp(p)), s = isEntry ? 8 : 6;
+    ctx.beginPath();
+    if (up) { ctx.moveTo(x, y - s); ctx.lineTo(x - s, y + s); ctx.lineTo(x + s, y + s); }
+    else { ctx.moveTo(x, y + s); ctx.lineTo(x - s, y - s); ctx.lineTo(x + s, y - s); }
+    ctx.closePath(); ctx.fillStyle = isEntry ? "#f2c94c" : "#ffffff"; ctx.fill();
+    ctx.strokeStyle = "#121417"; ctx.stroke();
+  }
+  // the moment, the hidden part, the playhead
+  const xm = X(C.moment_ms);
+  if (S.limit < C.end_ms && xm < W - M.r) {
+    const xa = Math.max(xm, M.l);
+    ctx.fillStyle = "rgba(255,255,255,0.035)"; ctx.fillRect(xa, M.t, W - M.r - xa, ph);
+    ctx.fillStyle = "#6f7680"; ctx.textAlign = "left";
+    if (W - M.r - xa > 160) ctx.fillText("hidden until your notes are saved", xa + 8, M.t + ph / 2);
+  }
+  if (xm >= M.l && xm <= W - M.r) {
+    ctx.strokeStyle = "#f2c94c"; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(xm, M.t); ctx.lineTo(xm, H - M.b); ctx.stroke(); ctx.setLineDash([]);
+  }
+  const xp = X(tmax);
+  if (Math.abs(xp - xm) > 1 && xp >= M.l && xp <= W - M.r) {
+    ctx.strokeStyle = "rgba(255,255,255,0.7)"; ctx.beginPath(); ctx.moveTo(xp, M.t); ctx.lineTo(xp, H - M.b); ctx.stroke();
+  }
+  // crosshair readout
+  if (S.mouse && !S.drag) {
+    const [mx, my] = S.mouse;
+    if (mx > M.l && mx < W - M.r && my > M.t && my < H - M.b) {
+      ctx.strokeStyle = "rgba(255,255,255,0.15)"; ctx.beginPath(); ctx.moveTo(mx, M.t); ctx.lineTo(mx, H - M.b); ctx.moveTo(M.l, my); ctx.lineTo(W - M.r, my); ctx.stroke();
+      const t = t0 + (mx - M.l) / pw * S.viewW, p = hi - (my - M.t) / ph * (hi - lo);
+      ctx.fillStyle = "#d8dbe0"; ctx.textAlign = "left";
+      ctx.fillText(hms(t) + " (" + rel(t) + ")  " + (p / 10).toFixed(1) + "c", Math.min(mx + 8, W - 190), Math.max(my - 8, M.t + 12));
+    }
+  }
+  // legend
+  const [me, opp] = names();
+  ctx.textAlign = "left"; ctx.font = "12px system-ui, sans-serif";
+  ctx.fillStyle = "#4fc3f7"; ctx.fillText(me + (S.full ? " ask / bid" : " ask"), M.l + 6, M.t + 14);
+  if (!S.full) { ctx.fillStyle = "#ff9e6b"; ctx.fillText(opp + " ask", M.l + 6, M.t + 30); }
+}
+
+function scoreAt(t) { const i = bis(ST, t); return i >= 0 ? C.score[i] : null; }
+function drawLadder() {
+  const t = Math.min(S.tp, S.limit);
+  const sc = scoreAt(t), [me, opp] = names();
+  let html = "<b>" + hms(t) + "</b> <span class='muted'>(" + rel(t) + " from the moment)</span><br>";
+  if (sc) {
+    const line = S.focusYes ? sc[1] : flipLine(sc[1]);
+    const nxt = sc[3] == null ? null : (sc[3] === 1) === S.focusYes ? me : opp;
+    html += "Score (" + me + " first): <b>" + (line || "?") + "</b>" + (nxt ? "<br>Serving next: " + nxt : "");
+  }
+  $("now").innerHTML = html;
+  $("fullside").style.display = S.full ? "" : "none"; $("appside").style.display = S.full ? "none" : "";
+  if (!S.full) return;
+  const [ctx, W, H] = fit(ladder);
+  ctx.clearRect(0, 0, W, H);
+  const i = bis(BT, t);
+  if (i < 0) return;
+  const s = sides(C.book[i]), prev = i > 0 ? sides(C.book[i - 1]) : null;
+  const pm = new Map();
+  if (prev) { prev.ap.forEach((p, k) => pm.set("a" + p, prev.as[k])); prev.bp.forEach((p, k) => pm.set("b" + p, prev.bs[k])); }
+  const n = 10, rowH = (H - 18) / (2 * n + 1);
+  const maxSz = Math.max(1, ...s.as.slice(0, n), ...s.bs.slice(0, n));
+  ctx.font = "11px system-ui, sans-serif";
+  const row = (y, p, q, color, key) => {
+    const bw = Math.sqrt(q / maxSz) * (W - 110);
+    ctx.fillStyle = color; ctx.fillRect(48, y + 1, bw, rowH - 2);
+    const old = pm.get(key);
+    if (prev && old !== q) { ctx.strokeStyle = "#f2c94c"; ctx.strokeRect(47.5, y + 0.5, Math.max(bw, 3), rowH - 1); }
+    ctx.fillStyle = "#d8dbe0"; ctx.textAlign = "right"; ctx.fillText(cents(p), 42, y + rowH - 4);
+    ctx.textAlign = "left"; ctx.fillText((q / 100).toFixed(q < 1000 ? 2 : 0), 52 + bw, y + rowH - 4);
+  };
+  for (let k = 0; k < n && k < s.ap.length; k++) row(18 + (n - 1 - k) * rowH, s.ap[k], s.as[k], "rgba(239,83,80,0.45)", "a" + s.ap[k]);
+  const spread = s.ap.length && s.bp.length ? s.ap[0] - s.bp[0] : null;
+  ctx.fillStyle = "#7d838d"; ctx.textAlign = "left";
+  ctx.fillText(spread == null ? "one side empty" : "spread " + cents(spread), 48, 18 + n * rowH + rowH - 4);
+  for (let k = 0; k < n && k < s.bp.length; k++) row(18 + (n + 1 + k) * rowH, s.bp[k], s.bs[k], "rgba(102,187,106,0.45)", "b" + s.bp[k]);
+  ctx.fillStyle = "#aab0b9"; ctx.fillText(me + ": asks above, bids below (contracts)", 4, 11);
+  // tempo
+  const cnt = w => i - bis(BT, t - w);
+  const fills = w => { let n = 0, q = 0, b = 0; for (let k = bis(FT, t); k >= 0 && FT[k] > t - w; k--) { n++; q += C.fills[k][2]; if ((C.fills[k][3] === 1) === S.focusYes && C.fills[k][3] !== 0) b += C.fills[k][2]; } return [n, q / 100, b / 100]; };
+  const [n30, q30, b30] = fills(30000);
+  const ri = realIdx(s.bs), ra = realIdx(s.as);
+  $("tempo").textContent =
+    "last update      " + ((t - BT[i]) / 1000).toFixed(1) + " s ago\n" +
+    "book updates     " + cnt(5000) + " in 5 s, " + cnt(30000) + " in 30 s\n" +
+    "fills (30 s)     " + n30 + ", " + q30.toFixed(0) + " contracts\n" +
+    "  bought " + me.split(" ").slice(-1)[0] + "      " + b30.toFixed(0) + " contracts\n" +
+    "real levels      " + (ri >= 0 ? cents(s.bp[ri]) : "-") + " / " + (ra >= 0 ? cents(s.ap[ra]) : "-") + " (>= 10)";
+}
+function status() {
+  $("clock").textContent = hms(Math.min(S.tp, S.limit)) + " · " + rel(Math.min(S.tp, S.limit));
+  $("status").textContent = (S.play ? "playing " + S.speed + "x" : "paused") + " · window " + Math.round(S.viewW / 1000) + " s" +
+    (S.limit < C.end_ms ? " · the match after the moment is hidden" : " · full match shown");
+}
+
+// ---------- controls ----------
+function setTp(t) { S.tp = clamp(t, C.start_ms, S.limit); $("seek").value = S.tp; if (S.follow) S.viewEnd = S.tp + 0.08 * S.viewW; S.dirty = true; }
+function togglePlay() {
+  if (!C) return;
+  if (!S.play && S.tp >= S.limit) setTp(S.limit - 60000);
+  S.play = !S.play; $("playBtn").textContent = S.play ? "Pause" : "Play"; S.dirty = true;
+}
+function speedStep(d) { const sel = $("speedSel"); sel.selectedIndex = clamp(sel.selectedIndex + d, 0, sel.options.length - 1); S.speed = +sel.value; S.dirty = true; }
+function toggleFull() { S.full = !S.full; $("viewBtn").classList.toggle("on", S.full); S.dirty = true; }
+$("b30").onclick = () => setTp(S.tp - 30000); $("b10").onclick = () => setTp(S.tp - 10000); $("f10").onclick = () => setTp(S.tp + 10000);
+$("playBtn").onclick = togglePlay;
+$("stopBtn").onclick = () => { S.play = false; $("playBtn").textContent = "Play"; setTp(C.moment_ms); S.viewEnd = S.tp + 0.08 * S.viewW; };
+$("speedSel").onchange = e => { S.speed = +e.target.value; S.dirty = true; };
+$("winSel").onchange = e => setWindow(+e.target.value);
+$("followChk").onchange = e => { S.follow = e.target.checked; if (S.follow) S.viewEnd = S.tp + 0.08 * S.viewW; S.dirty = true; };
+$("seek").oninput = e => { S.play = false; $("playBtn").textContent = "Play"; setTp(+e.target.value); S.viewEnd = S.tp + 0.08 * S.viewW; };
+$("viewBtn").onclick = toggleFull;
+$("focusBtn").onclick = () => { S.focusYes = !S.focusYes; header(); S.dirty = true; };
+$("caseSel").onchange = e => loadCase(e.target.value);
+$("saveBtn").onclick = () => {
+  const st = Object.assign(saved(), formValues(), { saved_at: new Date().toISOString() });
+  store(st); fillForm(st);
+};
+$("revealBtn").onclick = () => {
+  const st = saved(); if (!st.saved_at) return;
+  if (!confirm("Show the rest of the match? This is recorded with your notes.")) return;
+  st.revealed_at = new Date().toISOString(); store(st); fillForm(st);
+  S.limit = C.end_ms; setSeek(); S.dirty = true;
+};
+$("csvBtn").onclick = () => {
+  const cols = ["batch", "id", "label", "why", "exitplan", "fullnotes", "looked", "remember", "saved_at", "revealed_at"];
+  const q = v => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
+  const lines = [cols.join(",")];
+  for (const c of CASES) { const st = saved(c.id); lines.push([BATCH, c.id, c.label, st.why, st.exitplan, st.fullnotes, st.looked, st.remember, st.saved_at, st.revealed_at].map(q).join(",")); }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" }));
+  a.download = "replay_notes_" + BATCH + ".csv"; a.click();
+};
+document.addEventListener("keydown", e => {
+  if (["TEXTAREA", "INPUT", "SELECT"].includes(e.target.tagName) && e.target.type !== "range" && e.target.type !== "checkbox") return;
+  if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); setTp(S.tp - (e.shiftKey ? 30000 : 10000)); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); setTp(S.tp + (e.shiftKey ? 30000 : 10000)); }
+  else if (e.key === "s" || e.key === "S") $("stopBtn").click();
+  else if (e.key === "f" || e.key === "F") toggleFull();
+  else if (e.key === "+" || e.key === "=") speedStep(1);
+  else if (e.key === "-") speedStep(-1);
+});
+chart.addEventListener("mousemove", e => {
+  const r = chart.getBoundingClientRect(); S.mouse = [e.clientX - r.left, e.clientY - r.top];
+  if (S.drag && G) { S.viewEnd = S.drag.end - (S.mouse[0] - S.drag.x) / G.pw * S.viewW; }
+  S.dirty = true;
+});
+chart.addEventListener("mouseleave", () => { S.mouse = null; S.drag = null; S.dirty = true; });
+chart.addEventListener("mousedown", e => { S.drag = { x: e.clientX - chart.getBoundingClientRect().left, end: S.viewEnd };
+  S.follow = false; $("followChk").checked = false; });
+window.addEventListener("mouseup", () => { S.drag = null; });
+chart.addEventListener("dblclick", e => {
+  if (!G) return; const mx = e.clientX - chart.getBoundingClientRect().left;
+  S.play = false; $("playBtn").textContent = "Play"; const keep = S.viewEnd; setTp(G.t0 + (mx - M.l) / G.pw * S.viewW); S.viewEnd = keep;
+});
+chart.addEventListener("wheel", e => {
+  e.preventDefault(); if (!G) return;
+  const mx = e.clientX - chart.getBoundingClientRect().left, tm = G.t0 + (mx - M.l) / G.pw * S.viewW;
+  const w = clamp(S.viewW * (e.deltaY > 0 ? 1.25 : 0.8), 5000, Math.max(60000, C.end_ms - C.start_ms));
+  S.viewEnd = tm + (S.viewEnd - tm) * w / S.viewW; S.viewW = w; S.dirty = true;
+}, { passive: false });
+window.addEventListener("resize", () => { S.dirty = true; });
+
+function frame(now) {
+  if (S.play && C) {
+    S.tp = Math.min(S.limit, S.tp + (now - S.last) * S.speed);
+    if (S.tp >= S.limit) { S.play = false; $("playBtn").textContent = "Play"; }
+    if (S.follow) S.viewEnd = S.tp + 0.08 * S.viewW;
+    $("seek").value = S.tp; S.dirty = true;
+  }
+  S.last = now;
+  if (S.dirty && C) { draw(); drawLadder(); status(); S.dirty = false; }
+  requestAnimationFrame(frame);
+}
+for (const c of CASES) { const o = document.createElement("option"); o.value = c.id; o.textContent = c.label; $("caseSel").appendChild(o); }
+if (CASES.length) loadCase(CASES[0].id);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
