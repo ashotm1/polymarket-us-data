@@ -18,12 +18,14 @@ tennis_scores:  the score feed's tennis lines -> one row per score change (parse
 market_stats:   the ws book, the tape and the score feed -> one row per in-play match-winner market, and
                 one row per tennis score change.
 daily:          the evening run: fetch the new report days and market info (and weekly the market list), build
-                the new fills days, then rebuild results and market_stats.
+                the new fills days, then rebuild results, book_levels, market_stats, set_ends and moments_joined.
 """
 import ast
+import ctypes
 import hashlib
 import json
 import os
+import sys
 
 import pandas as pd
 
@@ -50,6 +52,36 @@ def write_json(obj: object, path: str) -> None:
     with open(tmp, "w") as fh:
         json.dump(obj, fh, indent=1)
     os.replace(tmp, path)
+
+
+def memory() -> tuple[float, float]:
+    """(GB of RAM available on the machine, GB this process has held in RAM at most: its peak working set), for the
+    build logs: a build slows sharply once its workers no longer fit in RAM (notes on the market_stats build,
+    2026-12-07). NaN where they cannot be read (not Windows)."""
+    if sys.platform != "win32":
+        return float("nan"), float("nan")
+
+    class Status(ctypes.Structure):
+        _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong), ("total", ctypes.c_ulonglong),
+                    ("avail", ctypes.c_ulonglong), ("page_total", ctypes.c_ulonglong),
+                    ("page_avail", ctypes.c_ulonglong), ("virtual_total", ctypes.c_ulonglong),
+                    ("virtual_avail", ctypes.c_ulonglong), ("extended", ctypes.c_ulonglong)]
+
+    class Counters(ctypes.Structure):
+        _fields_ = [("cb", ctypes.c_ulong), ("faults", ctypes.c_ulong), ("peak_ws", ctypes.c_size_t),
+                    ("ws", ctypes.c_size_t), ("quota_peak_paged", ctypes.c_size_t), ("quota_paged", ctypes.c_size_t),
+                    ("quota_peak_nonpaged", ctypes.c_size_t), ("quota_nonpaged", ctypes.c_size_t),
+                    ("pagefile", ctypes.c_size_t), ("peak_pagefile", ctypes.c_size_t)]
+    win = getattr(ctypes, "windll")
+    s = Status()
+    s.length = ctypes.sizeof(Status)
+    avail = s.avail / 1e9 if win.kernel32.GlobalMemoryStatusEx(ctypes.byref(s)) else float("nan")
+    c = Counters()
+    c.cb = ctypes.sizeof(Counters)
+    k32 = win.kernel32
+    k32.GetCurrentProcess.restype = ctypes.c_void_p
+    ok = win.psapi.GetProcessMemoryInfo(ctypes.c_void_p(k32.GetCurrentProcess()), ctypes.byref(c), c.cb)
+    return avail, (c.peak_ws / 1e9 if ok else float("nan"))
 
 
 def source_hash(sources: list[str]) -> str:
