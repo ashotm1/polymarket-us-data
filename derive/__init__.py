@@ -11,12 +11,16 @@ fees:           the taker fee coefficient charged by sport and date (fee_at), fr
 market_info:    each finished match winner's market as saved within a day of its close (fees, teams, status).
 fills:          the tape, the ws trades and the ws book -> every fill of the recorded markets per business day,
                 with its taker side and each side's intent and route.
+book_levels:    the ws book -> every OPEN message of each closed market with its level columns, one block per
+                market, one file per close day.
 tennis_scores:  the score feed's tennis lines -> one row per score change (parsed sets, games, points).
 market_stats:   the ws book, the tape and the score feed -> one row per in-play match-winner market, and
                 one row per tennis score change.
 daily:          the evening run: fetch the new report days and market info (and weekly the market list), build
                 the new fills days, then rebuild results and market_stats.
 """
+import ast
+import hashlib
 import json
 import os
 
@@ -45,3 +49,20 @@ def write_json(obj: object, path: str) -> None:
     with open(tmp, "w") as fh:
         json.dump(obj, fh, indent=1)
     os.replace(tmp, path)
+
+
+def source_hash(sources: list[str]) -> str:
+    """A short hash of Python source code with its docstrings and comments left out: the code parsed, every
+    docstring dropped, the tree dumped. A build stamps its tables with it, so a sentence fixed in a docstring does
+    not start a rebuild, while any change to the code does."""
+    h = hashlib.sha1()
+    for src in sources:
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                body = node.body
+                if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+                        and isinstance(body[0].value.value, str):
+                    node.body = body[1:] or [ast.Pass()]
+        h.update(ast.dump(tree).encode())
+    return h.hexdigest()[:16]
