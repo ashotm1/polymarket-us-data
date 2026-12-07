@@ -13,6 +13,7 @@ fills:          the tape, the ws trades and the ws book -> every fill of the rec
                 with its taker side and each side's intent and route.
 book_levels:    the ws book -> every OPEN message of each closed market with its level columns, one block per
                 market, one file per close day.
+score_lines:    the raw score files -> the score feed's lines of the tracked sports, one file per day, read once.
 tennis_scores:  the score feed's tennis lines -> one row per score change (parsed sets, games, points).
 market_stats:   the ws book, the tape and the score feed -> one row per in-play match-winner market, and
                 one row per tennis score change.

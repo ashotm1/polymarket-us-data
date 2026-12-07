@@ -40,7 +40,7 @@ from typing import NamedTuple
 import numpy as np
 import pandas as pd
 
-from derive import data
+from derive import data, score_lines
 
 SPORT = "table-tennis"
 COLUMNS = ["ev", "t", "lag", "score", "period", "set", "sets_y", "sets_n", "pts_y", "pts_n", "step", "won_y"]
@@ -139,35 +139,50 @@ def iso(s: object) -> float:
         return np.nan
 
 
-def build_scores(workers: int = 3) ->tuple[pd.DataFrame, pd.DataFrame, int]:
-    """(one row per table-tennis score change, one row per event with its listed players, lines skipped)."""
-    files = sorted(glob.glob(os.path.join(data("raw", "scores"), "2026-*", "*.jsonl.gz")))
-    with Pool(workers) as pool:
-        res = pool.map(score_file, files)
-    st = pd.DataFrame([r for a, _ in res for r in a],
-                      columns=["ev", "recv", "upd", "score", "period", "ended"])
+def build_scores(workers: int = 3) -> tuple[pd.DataFrame, pd.DataFrame, int]:
+    """(one row per table-tennis score change, one row per event with its listed players, lines skipped), from the
+    score feed's lines as derive/score_lines keeps them (score_file's rows, read once per raw file); the loop runs on
+    plain arrays with parse memoised per score text, as in derive/tennis_scores.py."""
+    li = score_lines.lines((SPORT,), columns=["new", "slug", "recv", "upd", "score", "period", "ended", "teams2",
+                                              "team0_id", "team1_id", "team0", "team1", "series", "start"],
+                           workers=workers)
+    li = li[li.slug.notna()]
+    e = li[li.new & li.teams2]
     # the event's two listed players in its `teams` order, which is not always YES first (see Sides above)
-    ev = pd.DataFrame([e for _, b in res for e in b],
-                      columns=["ev", "team0_id", "team1_id", "team0", "team1", "series", "start"]).drop_duplicates("ev")
-    st = st.sort_values(["ev", "recv"], kind="stable")
+    ev = pd.DataFrame({"ev": e.slug.to_numpy(object), "team0_id": e.team0_id.to_numpy(object),
+                       "team1_id": e.team1_id.to_numpy(object), "team0": e.team0.to_numpy(object),
+                       "team1": e.team1.to_numpy(object), "series": e.series.to_numpy(object),
+                       "start": e.start.to_numpy(object)}).drop_duplicates("ev")
+    li = li.sort_values(["slug", "recv"], kind="stable")
+    evs = li.slug.to_numpy(object)
+    recv = li.recv.to_numpy(float).tolist()
+    score, period = li.score.to_numpy(object).tolist(), li.period.to_numpy(object).tolist()
+    cut = (np.flatnonzero(evs[1:] != evs[:-1]) + 1).tolist() if len(evs) else []
+    memo: dict[tuple, St | None] = {}
     out: list[list] = []
+    at: list[int] = []                      # the line of each row, for its lag
     skipped = 0
-    for k, g in st.groupby("ev", sort=False):
+    nan = np.nan
+    for a, b in zip([0] + cut, cut + [len(evs)]):
+        k = evs[a]
         prev: St | None = None
         last: tuple | None = None
-        for r in g.itertuples(index=False):
-            key = (r.score, r.period)
+        for i in range(a, b):
+            key = (score[i], period[i])
             if key == last:
                 continue
-            c = parse(r.score, r.period)
+            c = (memo[key] if key in memo else memo.setdefault(key, parse(*key))) if isinstance(key[0], str) else None
             if c is None:
                 skipped += 1
                 continue
             last = key
-            kind, won = ("start", np.nan) if prev is None else step(prev, c)
-            lag = r.recv - iso(r.upd)
-            out.append([k, r.recv, lag, r.score, r.period, c.set, c.sets_y, c.sets_n, c.pts_y, c.pts_n, kind, won])
+            kind, won = ("start", nan) if prev is None else step(prev, c)
+            out.append([k, recv[i], nan, score[i], period[i], c.set, c.sets_y, c.sets_n, c.pts_y, c.pts_n, kind, won])
+            at.append(i)
             prev = c
             if c.final:
                 break
-    return pd.DataFrame(out, columns=COLUMNS), ev, skipped
+    df = pd.DataFrame(out, columns=COLUMNS)
+    if len(df):
+        df["lag"] = df.t.to_numpy(float) - score_lines.iso_seconds(li.upd.to_numpy(object)[at])
+    return df, ev, skipped

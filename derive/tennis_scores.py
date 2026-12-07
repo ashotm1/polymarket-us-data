@@ -31,7 +31,7 @@ from multiprocessing import Pool
 import numpy as np
 import pandas as pd
 
-from derive import data
+from derive import data, score_lines
 
 PTS = {"0": 0, "15": 1, "30": 2, "40": 3, "AD": 4, "A": 4}
 NOTE = re.compile(r"\(.*?\)")
@@ -132,39 +132,64 @@ def iso(s):
 
 
 def build_scores(workers=3):
-    """(one row per tennis score change, one row per event with its team ids and names)."""
-    files = sorted(glob.glob(os.path.join(data("raw", "scores"), "2026-*", "*.jsonl.gz")))
-    with Pool(workers) as pool:
-        res = pool.map(score_file, files)
-    st = pd.DataFrame([r for a, _ in res for r in a], columns=["ev", "recv", "upd", "score", "period", "ended", "server"])
-    ev = pd.DataFrame([e for _, b in res for e in b], columns=["ev", "id_y", "id_n", "yes", "no", "series", "start"])
+    """(one row per tennis score change, one row per event with its team ids and names), from the score feed's lines
+    as derive/score_lines keeps them (score_file's rows, read once per raw file). The loop runs on plain arrays with
+    parse memoised per score text, and the lag's times are parsed in one call (score_lines.iso_seconds); until
+    2026-12-07 it decoded every raw file and looped over pandas rows (about 3 min of each market_stats build)."""
+    li = score_lines.lines(("tennis",), columns=["new", "slug", "recv", "upd", "score", "period", "ended", "server",
+                                                 "teams2", "team0_id", "team1_id", "team0", "team1", "series",
+                                                 "start"], workers=workers)
+    li = li[li.slug.notna()]
+    e = li[li.new & li.teams2]
+    ev = pd.DataFrame({"ev": e.slug.to_numpy(object), "id_y": e.team0_id.to_numpy(object),
+                       "id_n": e.team1_id.to_numpy(object), "yes": e.team0.to_numpy(object),
+                       "no": e.team1.to_numpy(object), "series": e.series.to_numpy(object),
+                       "start": e.start.to_numpy(object)})
     ev = ev.drop_duplicates("ev")
-    st = st.sort_values(["ev", "recv"], kind="stable")
+    li = li.sort_values(["slug", "recv"], kind="stable")
     ids = dict(zip(ev.ev, zip(ev.id_y, ev.id_n)))
+    evs = li.slug.to_numpy(object)
+    recv = li.recv.to_numpy(float).tolist()
+    score, period = li.score.to_numpy(object).tolist(), li.period.to_numpy(object).tolist()
+    server = li.server.to_numpy(object).tolist()
+    cut = (np.flatnonzero(evs[1:] != evs[:-1]) + 1).tolist() if len(evs) else []
+    memo: dict = {}
     out: list[list] = []
-    for k, g in st.groupby("ev", sort=False):
+    at: list[int] = []                      # the line of each row, for its lag
+    nan = np.nan
+    for a, b in zip([0] + cut, cut + [len(evs)]):
+        k = evs[a]
         if k not in ids:
             continue
         idy, idn = ids[k]
         prev, last = None, None
-        for r in g.itertuples(index=False):
-            key = (r.score, r.period)
-            srv = 1.0 if r.server == idy else 0.0 if r.server == idn else np.nan
+        for i in range(a, b):
+            key = (score[i], period[i])
+            sv = server[i]
+            srv = 1.0 if sv == idy else 0.0 if sv == idn else nan
             if key == last:
-                if out and out[-1][0] == k:
-                    out[-1][-1] = srv if not np.isnan(srv) else out[-1][-1]
+                if out and out[-1][0] == k and srv == srv:
+                    out[-1][-1] = srv
                 continue
-            c = parse(r.score, r.period)
+            if isinstance(key[0], str):
+                c = memo[key] if key in memo else memo.setdefault(key, parse(*key))
+            else:
+                c = None
             if c is None:
                 continue
             last = key
-            kind, won = ("start", np.nan) if prev is None else step(prev, c)
-            serve = out[-1][-1] if out and out[-1][0] == k and prev is not None else np.nan
-            hold = np.nan
+            kind, won = ("start", nan) if prev is None else step(prev, c)
+            serve = out[-1][-1] if out and out[-1][0] == k and prev is not None else nan
+            hold = nan
             if kind == "game" or (kind == "set" and prev is not None and prev[7] == 0):
-                hold = float(won == serve) if not np.isnan(serve) else np.nan
-            out.append([k, r.recv, r.recv - iso(r.upd), r.score, r.period, *c[:8], kind, won, serve, hold, srv])
+                hold = float(won == serve) if serve == serve else nan
+            out.append([k, recv[i], nan, score[i], period[i], *c[:8], kind, won, serve, hold, srv])
+            at.append(i)
             prev = c
             if c[8]:
                 break
-    return pd.DataFrame(out, columns=COLUMNS), ev
+    df = pd.DataFrame(out, columns=COLUMNS)
+    if len(df):
+        upd = li.upd.to_numpy(object)[at]
+        df["lag"] = df.t.to_numpy(float) - score_lines.iso_seconds(upd)
+    return df, ev
