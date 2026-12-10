@@ -11,8 +11,8 @@ fees:           the taker fee coefficient charged by sport and date (fee_at), fr
 market_info:    each finished match winner's market as saved within a day of its close (fees, teams, status).
 fills:          the tape, the ws trades and the ws book -> every fill of the recorded markets per business day,
                 with its taker side and each side's intent and route.
-book_levels:    the ws book -> every OPEN message of each closed market with its level columns, one block per
-                market, one file per close day.
+book_levels:    the ws book hour files -> the level columns of each hour's OPEN messages, stored once (the cache
+                of orderbook.cache), one file per hour.
 score_lines:    the raw score files -> the score feed's lines of the tracked sports, one file per day, read once.
 tennis_scores:  the score feed's tennis lines -> one row per score change (parsed sets, games, points).
 market_stats:   the ws book, the tape and the score feed -> one row per in-play match-winner market, and
@@ -20,9 +20,7 @@ market_stats:   the ws book, the tape and the score feed -> one row per in-play 
 daily:          the evening run: fetch the new report days and market info (and weekly the market list), build
                 the new fills days, then rebuild results, book_levels, market_stats, set_ends and moments_joined.
 """
-import ast
 import ctypes
-import hashlib
 import json
 import os
 import sys
@@ -30,6 +28,7 @@ import sys
 import pandas as pd
 
 from runtime import ROOT
+from runtime.codehash import source_hash as source_hash  # derive's modules import it from here
 
 DATA = os.path.join(ROOT, "data")
 
@@ -82,20 +81,3 @@ def memory() -> tuple[float, float]:
     k32.GetCurrentProcess.restype = ctypes.c_void_p
     ok = win.psapi.GetProcessMemoryInfo(ctypes.c_void_p(k32.GetCurrentProcess()), ctypes.byref(c), c.cb)
     return avail, (c.peak_ws / 1e9 if ok else float("nan"))
-
-
-def source_hash(sources: list[str]) -> str:
-    """A short hash of Python source code with its docstrings and comments left out: the code parsed, every
-    docstring dropped, the tree dumped. A build stamps its tables with it, so a sentence fixed in a docstring does
-    not start a rebuild, while any change to the code does."""
-    h = hashlib.sha1()
-    for src in sources:
-        tree = ast.parse(src)
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                body = node.body
-                if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
-                        and isinstance(body[0].value.value, str):
-                    node.body = body[1:] or [ast.Pass()]
-        h.update(ast.dump(tree).encode())
-    return h.hexdigest()[:16]

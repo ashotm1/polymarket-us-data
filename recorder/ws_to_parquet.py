@@ -4,6 +4,7 @@
     .venv/Scripts/python.exe -m recorder.ws_to_parquet            all finished hours not yet built
     .venv/Scripts/python.exe -m recorder.ws_to_parquet --rebuild  rebuild everything
     .venv/Scripts/python.exe -m recorder.ws_to_parquet --watch    keep building, every hour
+    .venv/Scripts/python.exe -m recorder.ws_to_parquet --resort   sort tables built before 2026-12-10 by market
 
 --watch runs until stopped, normally windowless from recorder/run_parquet.pyw and
 its Startup shortcut: it builds every finished hour not yet built, then again
@@ -19,6 +20,15 @@ data/derived/ws/ (gitignored there, rebuildable in minutes):
 
   trades/<date>/<hour>.parquet   one row per fill
   book/<date>/<hour>.parquet     one row per book update, full depth as lists
+
+Both are sorted by market (since 2026-12-10): a stable sort by slug, so each market's rows are one run, in the
+order they arrived (the raw files' order), and rows without a slug come last; zstd level 9, row groups of 65,536
+rows, so a read filtered to some markets decodes little else. A file is written once, when its hour is over
+(rebuilt only when its raw files change). Why sorted (notes/book_layer_plan.md): every reader wants the book by
+market, and a file keyed by arrival hour is complete when the hour ends, so nothing waits or is rewritten; sorted,
+the busiest hour (2026-11-10 16:00, 1.39M book rows) went from 82 MB to 41 MB. The sort takes up to SORT_ROWS rows
+at a time, each run read from the hour's raw-order file with a filter: held whole, that hour peaked at 2.3 GB.
+--resort sorted the hours built before (in place, each file replaced only by its complete sorted copy).
 
 Parquet stores each column separately and typed, so "every Zverev trade
 price" reads one column of one market instead of decompressing and parsing
@@ -64,6 +74,7 @@ import glob
 import json
 import os
 import re
+import sys
 import time
 from datetime import datetime, timezone
 from multiprocessing import Pool
@@ -89,6 +100,10 @@ WORKERS = 3         # each holds a gzip hour file (a zstd one is read 256 KB at 
                     # (3: the default pool size; 400-600 MB each with gzip)
 ZST_PIECE = 16 << 20   # bytes of whole lines handed to the JSON reader at a time from a zstd file (a gzip
                        # member, one minute, averages ~12 MB and reaches ~100 MB in the busiest hours)
+ROW_GROUP = 65_536     # rows per row group of a written table: a reader filtering one market skips the others
+LEVEL = 9              # zstd level of the written tables (book 2.0x smaller sorted at 9 than as built before, 12-10)
+SORT_ROWS = 250_000    # rows sorted at a time: the busiest hour (1.39M book rows) held whole peaked at 2.3 GB
+ORDER = {b"order": b"slug, then arrival"}   # in each written table's schema metadata: how its rows are ordered
 
 # UTC microseconds, untagged: tagged times need the tzdata package on Windows to read, and
 # Python datetimes cannot hold nanoseconds; sub-microsecond order is not meaningful here anyway
@@ -317,11 +332,97 @@ class Sink:
             self.n += table.num_rows
 
     def close(self):
-        """An hour with no rows still gets a file (empty, with the schema), so it counts as built."""
+        """An hour with no rows still gets a file (empty, with the schema), so it counts as built. The rows,
+        written in raw order, are then sorted by market into the final file (sort_by_market)."""
         self.flush()
         self.open().close()
-        os.replace(self.path + ".tmp", self.path)
+        sort_by_market(self.path + ".tmp", self.path)
+        os.remove(self.path + ".tmp")
         return self.n
+
+
+def slug_runs(slugs, limit):
+    """The distinct slugs (nulls left out) in sorted order, cut into runs of at most `limit` rows each (a market with
+    more rows than that is a run of its own)."""
+    vc = pc.value_counts(slugs)
+    vals, counts = vc.field("values"), vc.field("counts")
+    keep = pc.is_valid(vals)
+    vals, counts = vals.filter(keep), counts.filter(keep)
+    order = pc.sort_indices(vals)
+    runs, cur, n = [], [], 0
+    for v, c in zip(vals.take(order).to_pylist(), counts.take(order).to_pylist()):
+        if cur and n + c > limit:
+            runs.append(cur)
+            cur, n = [], 0
+        cur.append(v)
+        n += c
+    if cur:
+        runs.append(cur)
+    return runs
+
+
+def sort_by_market(src, dst):
+    """Write src's rows to dst, stably sorted by slug: each market's rows in one run, in src's order (the arrival
+    order), rows without a slug last; zstd at LEVEL, row groups of ROW_GROUP rows, ORDER in the schema metadata. The
+    slugs are taken in runs of up to SORT_ROWS rows, each run read from src with a filter, so memory stays bounded
+    however busy the hour. dst may be src: it is replaced only when the sorted copy is complete and holds every row.
+    Returns the rows written."""
+    with open(src, "rb") as fh:
+        pf = pq.ParquetFile(fh)
+        schema = pf.schema_arrow
+        total = pf.metadata.num_rows
+        slugs = pf.read(columns=["slug"]).column("slug").combine_chunks()
+        runs: list = slug_runs(slugs, SORT_ROWS)
+        if slugs.null_count:
+            runs.append(None)
+        tmp = dst + ".sorting"
+        written = 0
+        with pq.ParquetWriter(tmp, schema.with_metadata({**(schema.metadata or {}), **ORDER}),
+                              compression="zstd", compression_level=LEVEL) as w:
+            for run in runs:
+                want = None if run is None else pa.array(run, pa.string())
+                parts = []
+                for b in pf.iter_batches(batch_size=ROW_GROUP):
+                    s = b.column("slug")
+                    sb = b.filter(pc.is_null(s) if want is None else pc.is_in(s, value_set=want))
+                    if sb.num_rows:
+                        parts.append(sb)
+                if not parts:
+                    continue
+                t = pa.Table.from_batches(parts, schema=schema)
+                if want is not None and len(run) > 1:
+                    pos = pa.array(range(t.num_rows), pa.int64())
+                    idx = pc.sort_indices(pa.table({"slug": t.column("slug"), "pos": pos}),
+                                          sort_keys=[("slug", "ascending"), ("pos", "ascending")])
+                    t = t.take(idx)
+                w.write_table(t, row_group_size=ROW_GROUP)
+                written += t.num_rows
+    if written != total:
+        os.remove(tmp)
+        raise RuntimeError(f"{src}: sorted {written:,} rows of {total:,}")
+    os.replace(tmp, dst)
+    return written
+
+
+def resort_one(path):
+    t0 = time.time()
+    return path, sort_by_market(path, path), time.time() - t0
+
+
+def resort(workers=2):   # a busy hour's sort peaks at ~1.2 GB (2026-12-10), so 2 at a time on this laptop
+    """Sort by market, in place, every built table not sorted yet (built before 2026-12-10, in arrival order: no
+    ORDER in its schema metadata). A file is replaced only by its complete sorted copy (sort_by_market)."""
+    todo = [p for c in ("book", "trades") for p in sorted(glob.glob(os.path.join(OUT, c, "*", "*.parquet")))
+            if (pq.read_schema(p).metadata or {}).get(b"order") != ORDER[b"order"]]
+    print(f"{len(todo)} tables to sort by market", flush=True)
+    t0, rows = time.time(), 0
+    with Pool(workers) as pool:
+        for i, (path, n, s) in enumerate(pool.imap_unordered(resort_one, todo), 1):
+            rows += n
+            if i % 50 == 0 or i == len(todo) or s > 30:
+                print(f"  {i}/{len(todo)} ({rows:,} rows, {time.time() - t0:.0f} s); last {os.path.relpath(path, OUT)} "
+                      f"{n:,} rows in {s:.0f} s", flush=True)
+    print(f"done: {len(todo)} tables, {rows:,} rows in {time.time() - t0:.0f} s", flush=True)
 
 
 def build(hour, out=None):
@@ -420,9 +521,16 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--rebuild", action="store_true", help="rebuild hours that are already built")
     ap.add_argument("--watch", action="store_true", help="keep building: every finished hour, then each hour")
+    ap.add_argument("--resort", action="store_true", help="sort the tables built before 2026-12-10 by market")
     args = ap.parse_args()
     if args.watch:
         watch()
+        return
+    if args.resort:
+        lock = single_instance(os.path.join(OUT, "build.lock"))
+        if lock is None:
+            sys.exit("the Parquet builder is running (build.lock): stop it first")
+        resort()
         return
     todo = hours(args.rebuild)
     print(f"{len(todo)} hours to build into {OUT}", flush=True)

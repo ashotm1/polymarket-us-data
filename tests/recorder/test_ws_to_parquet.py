@@ -1,4 +1,5 @@
-"""The Parquet builder: the C++ path gives the same rows as the per-line row functions."""
+"""The Parquet builder: the C++ path gives the same rows as the per-line row functions, and every table comes out
+sorted by market (each market's rows in arrival order), also when sorted run by run or in place (--resort)."""
 import gzip
 import json
 from pathlib import Path
@@ -36,12 +37,17 @@ def line(m: dict[str, Any]) -> bytes:
     return (json.dumps(m) + "\n").encode()
 
 
+def by_market(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rows stably sorted by slug, those without one last: a written table's order."""
+    return sorted(rows, key=lambda r: (r["slug"] is None, r["slug"] or ""))
+
+
 def expected(msgs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """The old per-line result: book_row / trade_row through Arrow, so the types match."""
+    """The old per-line result: book_row / trade_row through Arrow, so the types match, sorted by market."""
     book = [w.book_row(m["recv"], m["msg"]["marketData"]) for m in msgs if "marketData" in m["msg"]]
     trades = [w.trade_row(m["recv"], m["msg"]["trade"]) for m in msgs if "trade" in m["msg"]]
-    return (pa.Table.from_pylist(book, schema=w.BOOK).to_pylist(),
-            pa.Table.from_pylist(trades, schema=w.TRADES).to_pylist())
+    return (by_market(pa.Table.from_pylist(book, schema=w.BOOK).to_pylist()),
+            by_market(pa.Table.from_pylist(trades, schema=w.TRADES).to_pylist()))
 
 
 def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, members: list[bytes]) -> tuple[str, list[Any], list[Any]]:
@@ -58,14 +64,15 @@ def test_cpp_path_gives_the_row_functions_rows(tmp_path: Path, monkeypatch: pyte
     report, book, trades = run(tmp_path, monkeypatch, [line(BOOK) + line(TRADE), line(EMPTY) + line(OTHER) + line(BOOK)])
     assert (book, trades) == expected(msgs)
     assert "0 bad lines" in report and "line by line" not in report
-    assert book[1]["bid_px"] == [] and book[1]["ask_px"] == [] and book[1]["best_bid"] is None
+    assert [r["slug"] for r in book] == ["aec-a", "aec-a", "aec-b"]      # aec-b arrived between the two aec-a rows
+    assert book[2]["bid_px"] == [] and book[2]["ask_px"] == [] and book[2]["best_bid"] is None
     assert book[0]["time"].microsecond == 252357                 # nanoseconds cut off, not rounded
 
 
 def test_a_malformed_line_sends_its_minute_line_by_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     report, book, trades = run(tmp_path, monkeypatch, [line(BOOK), line(TRADE) + b'{"recv": 9, "msg": {\n' + line(EMPTY),
                                                        line(BOOK)])
-    assert (book, trades) == expected([BOOK, TRADE, EMPTY, BOOK])     # the raw order is kept across the paths
+    assert (book, trades) == expected([BOOK, TRADE, EMPTY, BOOK])     # same rows by either path
     assert "1 bad lines" in report and "1 pieces line by line" in report
 
 
@@ -146,3 +153,45 @@ def test_a_restarted_hour_reads_its_gzip_part_then_its_zstd_part(tmp_path: Path)
     zst_file(zst, [line(TRADE) + line(EMPTY)])
     _, book, trades = built(tmp_path, [gz, zst], "out")
     assert (book, trades) == expected([BOOK, TRADE, EMPTY])
+
+
+def write_rows(path: Path, slugs: list[str | None]) -> None:
+    """A book-like table in arrival order: row i has recv = i."""
+    pq.write_table(pa.table({"recv": [float(i) for i in range(len(slugs))], "slug": pa.array(slugs, pa.string())}),
+                   path, row_group_size=2)
+
+
+def test_a_table_sorted_run_by_run_keeps_each_market_whole_in_arrival_order(tmp_path: Path,
+                                                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(w, "SORT_ROWS", 3)                       # several runs: c (4 rows) alone, then a + b
+    slugs = ["c", "b", None, "a", "c", "b", "c", "a", None, "c"]
+    src = tmp_path / "x.parquet"
+    write_rows(src, slugs)
+    assert w.slug_runs(pa.array(slugs, pa.string()), 3) == [["a"], ["b"], ["c"]]
+    assert w.slug_runs(pa.array(slugs, pa.string()), 4) == [["a", "b"], ["c"]]
+    n = w.sort_by_market(str(src), str(src))                      # in place
+    t = pq.read_table(src)
+    assert n == len(slugs) and t.column("slug").to_pylist() == ["a", "a", "b", "b", "c", "c", "c", "c", None, None]
+    assert t.column("recv").to_pylist() == [3.0, 7.0, 1.0, 5.0, 0.0, 4.0, 6.0, 9.0, 2.0, 8.0]   # arrival order kept
+    assert pq.read_schema(src).metadata[b"order"] == w.ORDER[b"order"]
+    assert not list(tmp_path.glob("*.sorting"))
+
+
+def test_resort_sorts_only_the_tables_not_sorted_yet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(w, "OUT", str(tmp_path))
+    old, new = tmp_path / "book" / "2026-12-01" / "00.parquet", tmp_path / "trades" / "2026-12-01" / "00.parquet"
+    old.parent.mkdir(parents=True)
+    new.parent.mkdir(parents=True)
+    write_rows(old, ["b", "a", "b"])
+    write_rows(tmp_path / "raw_order.parquet", ["b", "a"])
+    w.sort_by_market(str(tmp_path / "raw_order.parquet"), str(new))
+    before = new.stat().st_mtime_ns
+    w.resort(workers=1)
+    assert pq.read_table(old).column("recv").to_pylist() == [1.0, 0.0, 2.0]
+    assert new.stat().st_mtime_ns == before                      # already sorted: left alone
+
+
+def test_an_empty_hour_is_sorted_to_an_empty_table(tmp_path: Path) -> None:
+    src, dst = tmp_path / "e.parquet", tmp_path / "f.parquet"
+    pq.write_table(pa.table({"recv": pa.array([], pa.float64()), "slug": pa.array([], pa.string())}), src)
+    assert w.sort_by_market(str(src), str(dst)) == 0 and pq.read_table(dst).num_rows == 0
