@@ -13,8 +13,9 @@ files = ["trader", "polymarket", "runtime", "recorder/storage.py", "recorder/rec
 # derive/ and orderbook/ are pandas/NumPy table code, where the libraries' types are loose: function bodies and every
 # annotation present are checked, but not every function has to be annotated (they get types as they change).
 # features/replay.py is the same kind of code (it reads the hour files through orderbook/), the rest of features/ is strict.
+# trader/sim/data.py reads the Parquet tables the same way (pandas, pyarrow).
 [[tool.mypy.overrides]]
-module = ["derive", "derive.*", "orderbook", "orderbook.*", "features.replay"]
+module = ["derive", "derive.*", "orderbook", "orderbook.*", "features.replay", "trader.sim.data"]
 disallow_untyped_defs = false
 disallow_incomplete_defs = false
 disallow_untyped_calls = false
