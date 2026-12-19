@@ -31,13 +31,17 @@ def write_book(tmp_path):
     }), os.path.join(d, hour.strftime("%H") + ".parquet"))
 
 
-def test_book_messages_order_repeats_levels_and_gaps(tmp_path):
+def test_book_messages_order_repeats_levels(tmp_path):
     write_book(tmp_path)
-    book, gaps = replay.book_messages(SLUG, START - 600, START + 600, data=str(tmp_path))
+    book = replay.book_messages(SLUG, START - 600, START + 600, data=str(tmp_path))
     assert [m[0] for m in book] == [START + 2, START + 5]             # sorted; the old-time repeat dropped
     assert book[0][1:] == [[490], [1234], [], []]                     # prices in 0.1c, sizes in 0.01; empty side
     assert len(book[1][1]) == replay.LEVELS and book[1][1][0] == 500  # best first, cut to LEVELS
-    assert gaps and gaps[0][0] == START - 600                         # nothing recorded before the file's first arrival
+
+
+def test_cut_gaps():
+    gaps = [(50.0, 120.0), (10.0, 20.0), (300.0, 400.0), (130.0, 140.0)]
+    assert replay.cut_gaps(gaps, 100.0, 350.0) == [[100.0, 120.0], [130.0, 140.0], [300.0, 350.0]]
 
 
 def test_fills_from_business_days(tmp_path):
@@ -55,6 +59,45 @@ def test_fills_from_business_days(tmp_path):
     assert replay.fills(SLUG, START, START + 3600, data=str(tmp_path)) == [
         [START + 5, 0.60, 3.0, 1, True, "SELL_SHORT"], [START + 5, 0.59, 2.0, 0, False, ""],
         [START + 10, 0.52, 5.0, 1, True, "BUY_LONG"]]
+
+
+def test_websocket_trades_after_the_fills_table(tmp_path):
+    # the fills table's newest business day is the day before START's: it ends at 17:00 New York that day, so
+    # the websocket's trades stand in after it (taker BUY = bought YES), and the table's rows before it are kept
+    write_book(tmp_path)
+    prev = datetime.fromtimestamp(START - 86400, timezone.utc).strftime("%Y-%m-%d")
+    end = replay.fills_end([prev + ".parquet"])
+    assert datetime.fromtimestamp(end, replay.NEW_YORK).strftime("%Y-%m-%d %H:%M") == prev + " 17:00"
+    d = os.path.join(tmp_path, "derived", "fills")
+    os.makedirs(d)
+    pq.write_table(pa.table({"slug": [SLUG], "t": [end - 10.0], "price": [0.5], "qty": [1.0],
+                             "taker": pa.array([0], pa.int8()), "in_ws": [False], "taker_intent": [""]}),
+                   os.path.join(d, prev + ".parquet"))
+    hour = datetime.fromtimestamp(START, timezone.utc)
+    t = os.path.join(tmp_path, "derived", "ws", "trades", hour.strftime("%Y-%m-%d"))
+    os.makedirs(t)
+    pq.write_table(pa.table({"time": pa.array([us(4), us(1), us(3)], pa.timestamp("us")), "slug": [SLUG, SLUG, "other"],
+                             "price": [0.51, 0.49, 0.2], "qty": [2.0, 1.0, 1.0], "taker_side": ["SELL", "BUY", "BUY"],
+                             "taker_intent": ["UNDEFINED", "BUY_LONG", "BUY_LONG"]}),
+                   os.path.join(t, hour.strftime("%H") + ".parquet"))
+    assert replay.fills(SLUG, end - 60, START + 600, data=str(tmp_path)) == [
+        [end - 10.0, 0.5, 1.0, 0, False, ""],
+        [START + 1, 0.49, 1.0, 1, True, "BUY_LONG"], [START + 4, 0.51, 2.0, -1, True, "UNDEFINED"]]
+
+
+def test_orders_open_and_page_options(tmp_path):
+    case = {"id": "m1", "t0": START, "moment": START + 60, "open": START - 30, "yes_name": "A", "no_name": "B",
+            "focus_yes": True, "book": [[START + 1, [490], [100], [520], [300]]], "fills": [], "score": [],
+            "marks": [], "gaps": [],
+            "orders": [[START + 60, "o1", "BUY_SHORT", 0.48, 10.0, "maker", 2, "Bought B at 48c x 10 (maker)"]]}
+    p = replay.pack(case)
+    assert p["open_ms"] == -30000 and p["start_ms"] == -30000           # the open time widens the case's span
+    assert p["orders"] == [[60000, "o1", "BUY_SHORT", 480, 1000, "maker", 2, "Bought B at 48c x 10 (maker)"]]
+    form = [{"key": "market", "label": "The market", "kind": "text"}]
+    html = open(replay.write(str(tmp_path), "b2", [case], form=form, lock=False, store="shared"), encoding="utf-8").read()
+    assert "/*FORM*/" not in html and "/*LOCK*/" not in html and "/*STORE*/" not in html
+    assert '"key": "market"' in html and "const LOCK = false;" in html and 'const STORE = "shared";' in html
+    assert '"orders": [["o1", ' in html                                  # the listing carries the orders for the CSV
 
 
 def test_pack_and_write(tmp_path):

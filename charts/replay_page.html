@@ -29,6 +29,23 @@
   #notes label { display: block; color: #aab0b9; margin-bottom: 2px; }
   #notes textarea { width: 100%; height: 64px; background: #1b1e23; border: 1px solid #3a3f48; border-radius: 4px; padding: 4px; resize: vertical; }
   .checks label { display: inline-block; margin-right: 10px; color: #d8dbe0 !important; }
+  /* the alert when the playhead reaches one of the user's orders: outside the plot (top bar, chart edge, a chime) */
+  #top { position: relative; }
+  #toast { position: absolute; right: 190px; top: 7px; pointer-events: none; background: #f2c94c; color: #121417; border-radius: 10px;
+           padding: 1px 10px; white-space: nowrap; opacity: 0; transition: opacity .6s; }
+  #toast.sell { background: #d8dbe0; }
+  #toast.show { opacity: 1; transition: opacity .12s; }
+  #chartbox::after { content: ""; position: absolute; inset: 0; border: 2px solid #f2c94c; opacity: 0; pointer-events: none; transition: opacity 1.4s; }
+  #chartbox.ping::after { opacity: .85; transition: opacity .1s; }
+  #orders { padding: 8px 10px 0; }
+  #orders table { border-collapse: collapse; width: 100%; }
+  #orders td { padding: 2px 6px; border-bottom: 1px solid #22262c; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  #orders td.note { width: 45%; }
+  #orders input.onote { width: 100%; background: #1b1e23; border: 1px solid #3a3f48; border-radius: 4px; padding: 2px 4px; }
+  #orders tr.ahead td:not(.note) { color: #6f7680; }
+  #orders tr.buy td.d { color: #f2c94c; }
+  #orders tr.flash td { background: rgba(242,201,76,.14); }
+  #orders tr.ahead.buy td.d { color: #8c7a3a; }
   #notebar { display: flex; gap: 8px; align-items: center; padding: 0 10px 10px; }
   #saved { color: #7fbf7f; }
   .muted { color: #7d838d; }
@@ -41,6 +58,7 @@
   <span id="title"></span>
   <span id="entry"></span>
   <span style="flex:1"></span>
+  <span id="toast"></span>
   <button id="viewBtn" title="Full view: book ladder, every trade, real levels (F)">Full view</button>
   <button id="focusBtn" title="Draw from the other player's side">Flip side</button>
 </div>
@@ -64,7 +82,7 @@
   <button id="b30" title="Back 30 s (Shift+Left)">-30s</button>
   <button id="b10" title="Back 10 s (Left)">-10s</button>
   <button id="playBtn" title="Play / pause (Space)">Play</button>
-  <button id="stopBtn" title="Back to the moment (S)">Stop</button>
+  <button id="stopBtn" title="Back to where the case opens (S)">Stop</button>
   <button id="f10" title="Forward 10 s (Right)">+10s</button>
   <select id="speedSel" title="Speed (+ / -)">
     <option value="0.25">0.25x</option><option value="0.5">0.5x</option><option value="1" selected>1x</option>
@@ -76,24 +94,16 @@
     <option value="0">whole</option>
   </select>
   <label><input type="checkbox" id="followChk" checked> follow</label>
+  <span id="alertOpts" style="display:none">
+    <label title="A soft chime when the playhead reaches one of your orders"><input type="checkbox" id="soundChk" checked> chime</label>
+    <label title="Stop the replay at each of your orders"><input type="checkbox" id="pauseChk"> pause at my orders</label>
+  </span>
   <input type="range" id="seek" min="0" max="1" step="100" value="0">
   <span id="clock" class="muted"></span>
 </div>
 <div id="status"></div>
-<div id="notes">
-  <div><label>Why did you enter here?</label><textarea id="n_why"></textarea></div>
-  <div><label>Exit plan at the time</label><textarea id="n_exit"></textarea></div>
-  <div><label>Full view: anything new you see (an idea, not how you traded live)</label><textarea id="n_full"></textarea></div>
-  <div class="checks"><label>What did you look at?</label>
-    <label><input type="checkbox" value="chart"> chart</label><label><input type="checkbox" value="score"> score</label>
-    <label><input type="checkbox" value="book"> book</label><label><input type="checkbox" value="trades"> trade list</label>
-    <label><input type="checkbox" value="video"> stream</label><label><input type="checkbox" value="other"> other</label>
-  </div>
-  <div><label>Do you remember how this trade ended?</label>
-    <select id="n_remember"><option value="">-</option><option>no</option><option>partly</option><option>yes</option></select></div>
-  <div class="muted">Keys: <kbd>Space</kbd> play, <kbd>Left</kbd>/<kbd>Right</kbd> 10 s (<kbd>Shift</kbd> 30 s), <kbd>S</kbd> back to
-    the moment, <kbd>F</kbd> full view, <kbd>+</kbd>/<kbd>-</kbd> speed. Drag to pan, wheel to zoom, double-click to move the playhead.</div>
-</div>
+<div id="orders"></div>
+<div id="notes"></div>
 <div id="notebar">
   <button id="saveBtn">Save notes</button>
   <button id="revealBtn" title="Unlocks after the notes are saved; recorded">Show full match</button>
@@ -104,7 +114,18 @@
 "use strict";
 const CASES = /*CASES*/[];
 const BATCH = /*BATCH*/"";
-const KEY = "replay:" + BATCH + ":";
+const LOCK = /*LOCK*/true;          // hide what follows the moment until the notes are saved
+const STORE = /*STORE*/null;        // the name the notes are kept under (the batch when null)
+const KEY = "replay:" + (STORE || BATCH) + ":";
+// the notes' fields: the batch's own, or these (the walkthrough of past entries, notes/replay_review.md)
+const FORM = /*FORM*/null || [
+  { key: "why", label: "Why did you enter here?", kind: "text" },
+  { key: "exitplan", label: "Exit plan at the time", kind: "text" },
+  { key: "fullnotes", label: "Full view: anything new you see (an idea, not how you traded live)", kind: "text" },
+  { key: "looked", label: "What did you look at?", kind: "checks",
+    options: [["chart", "chart"], ["score", "score"], ["book", "book"], ["trades", "trade list"], ["video", "stream"], ["other", "other"]] },
+  { key: "remember", label: "Do you remember how this trade ended?", kind: "select", options: ["no", "partly", "yes"] },
+];
 const REAL = 1000;                 // a real level: at least 10 contracts (sizes are in hundredths)
 const $ = id => document.getElementById(id);
 const chart = $("chart"), ladder = $("ladder");
@@ -132,21 +153,64 @@ function names() { return S.focusYes ? [C.yes_name, C.no_name] : [C.no_name, C.y
 // ---------- saved notes ----------
 function saved(id) { try { return JSON.parse(localStorage.getItem(KEY + (id || C.id)) || "{}"); } catch (e) { return {}; } }
 function store(o) { localStorage.setItem(KEY + C.id, JSON.stringify(o)); }
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
+function buildForm() {
+  let html = "";
+  for (const f of FORM) {
+    const lab = "<label>" + esc(f.label) + "</label>";
+    if (f.kind === "checks") html += "<div class='checks' data-key='" + f.key + "'>" + lab +
+      f.options.map(([v, t]) => "<label><input type='checkbox' value='" + esc(v) + "'> " + esc(t) + "</label>").join("") + "</div>";
+    else if (f.kind === "select") html += "<div>" + lab + "<select data-key='" + f.key + "'><option value=''>-</option>" +
+      f.options.map(o => "<option>" + esc(o) + "</option>").join("") + "</select></div>";
+    else html += "<div>" + lab + "<textarea data-key='" + f.key + "'" + (f.rows ? " style='height:" + (f.rows * 18 + 8) + "px'" : "") + "></textarea></div>";
+  }
+  html += "<div class='muted'>Keys: <kbd>Space</kbd> play, <kbd>Left</kbd>/<kbd>Right</kbd> 10 s (<kbd>Shift</kbd> 30 s), <kbd>S</kbd> back to " +
+    "the start, <kbd>F</kbd> full view, <kbd>+</kbd>/<kbd>-</kbd> speed. Drag to pan, wheel to zoom, double-click to move the playhead. " +
+    "Notes are kept in this browser as you type; Export CSV writes them to a file.</div>";
+  $("notes").innerHTML = html;
+}
 function formValues() {
-  return { why: $("n_why").value, exitplan: $("n_exit").value, fullnotes: $("n_full").value, remember: $("n_remember").value,
-           looked: [...document.querySelectorAll(".checks input:checked")].map(x => x.value).join(";") };
+  const o = {};
+  for (const f of FORM) {
+    if (f.kind === "checks") o[f.key] = [...document.querySelectorAll("#notes .checks[data-key='" + f.key + "'] input:checked")].map(x => x.value).join(";");
+    else o[f.key] = document.querySelector("#notes [data-key='" + f.key + "']").value;
+  }
+  const on = {};
+  document.querySelectorAll("#orders input.onote").forEach(x => { if (x.value) on[x.dataset.id] = x.value; });
+  if (C && C.orders.length) o.orders = on;
+  return o;
 }
 function fillForm(st) {
-  $("n_why").value = st.why || ""; $("n_exit").value = st.exitplan || ""; $("n_full").value = st.fullnotes || "";
-  $("n_remember").value = st.remember || "";
-  const lk = (st.looked || "").split(";");
-  document.querySelectorAll(".checks input").forEach(x => x.checked = lk.includes(x.value));
+  for (const f of FORM) {
+    if (f.kind === "checks") {
+      const lk = (st[f.key] || "").split(";");
+      document.querySelectorAll("#notes .checks[data-key='" + f.key + "'] input").forEach(x => x.checked = lk.includes(x.value));
+    } else document.querySelector("#notes [data-key='" + f.key + "']").value = st[f.key] || "";
+  }
+  document.querySelectorAll("#orders input.onote").forEach(x => x.value = (st.orders || {})[x.dataset.id] || "");
+  $("revealBtn").style.display = LOCK ? "" : "none";
   $("revealBtn").disabled = !st.saved_at || !!st.revealed_at;
-  $("saved").textContent = st.saved_at ? "saved " + st.saved_at.slice(0, 16).replace("T", " ") + (st.revealed_at ? " · full match shown" : "") : "";
+  savedLabel(st);
 }
+function savedLabel(st) {
+  const at = st.saved_at || st.edited_at;
+  $("saved").textContent = at ? (st.saved_at ? "saved " : "kept ") + new Date(at).toLocaleString([], { hour12: false }).slice(0, -3) +
+    (st.revealed_at ? " · full match shown" : "") : "";
+}
+// every change is kept at once (a draft: `saved_at`, which unlocks the match, still needs Save notes)
+let pending = null;
+function keepDraft() {
+  if (!C) return;
+  clearTimeout(pending); pending = null;
+  const st = Object.assign(saved(), formValues(), { edited_at: new Date().toISOString() });
+  store(st); savedLabel(st);
+}
+function scheduleDraft() { clearTimeout(pending); pending = setTimeout(keepDraft, 400); }
+function flushDraft() { if (pending) keepDraft(); }
 
 // ---------- loading ----------
 function loadCase(id) {
+  flushDraft();
   const go = () => init(window.CASEDATA[id]);
   if (window.CASEDATA && window.CASEDATA[id]) return go();
   const s = document.createElement("script");
@@ -155,12 +219,78 @@ function loadCase(id) {
 }
 function init(c) {
   C = c; S.focusYes = c.focus_yes; S.play = false; $("playBtn").textContent = "Play";
+  C.orders = C.orders || []; if (C.open_ms == null) C.open_ms = C.moment_ms;
   BT = Float64Array.from(c.book, m => m[0]); FT = Float64Array.from(c.fills, f => f[0]);
   ST = Float64Array.from(c.score, s => s[0]); MT = Float64Array.from(c.marks, m => m[0]);
   const st = saved();
-  S.limit = st.revealed_at ? c.end_ms : c.moment_ms;
-  S.tp = c.moment_ms; setWindow(+$("winSel").value);
-  fillForm(st); header(); setSeek(); S.dirty = true;
+  S.limit = !LOCK || st.revealed_at ? c.end_ms : c.moment_ms;
+  S.tp = C.open_ms; setWindow(+$("winSel").value);
+  renderOrders(); fillForm(st); header(); setSeek(); S.dirty = true;
+}
+
+// ---------- the user's orders: the list, and the alert when the playhead reaches one ----------
+function orderScore(o) {
+  // the score in force at the order, from the side it traded (BUY_LONG / SELL_LONG trade YES)
+  const sc = scoreAt(o[0]); if (!sc || !sc[1]) return "";
+  return (/_LONG$/.test(o[2]) ? sc[1] : flipLine(sc[1])) + staleNote(sc, o[0]);
+}
+let passed = -1;
+function renderOrders() {
+  passed = -1;
+  $("alertOpts").style.display = C.orders.length ? "" : "none";
+  if (!C.orders.length) { $("orders").innerHTML = ""; return; }
+  let html = "<label class='muted'>Your orders here (time of the first fill: a maker order's placement time is not in the account's history; " +
+    "score from the traded side's view). <b>go</b> jumps to 30 s before it.</label><table>";
+  C.orders.forEach((o, k) => {
+    html += "<tr data-k='" + k + "' class='" + (/^BUY/.test(o[2]) ? "buy" : "sell") + "'><td>" + hms(o[0]) + "</td><td>" + rel(o[0]) +
+      "</td><td class='d'>" + esc(o[7]) + "</td><td class='muted'>" + esc(orderScore(o)) + "</td><td>" + (o[6] > 1 ? o[6] + " fills" : "") +
+      "</td><td><button data-go='" + k + "'>go</button></td><td class='note'><input class='onote' data-id='" + esc(o[1]) +
+      "' placeholder='a note on this order'></td></tr>";
+  });
+  $("orders").innerHTML = html + "</table>";
+  markPassed();
+}
+function markPassed() {
+  // dim the orders the playhead has not reached
+  const t = Math.min(S.tp, S.limit);
+  let n = 0; while (n < C.orders.length && C.orders[n][0] <= t) n++;
+  if (n === passed) return;
+  passed = n;
+  document.querySelectorAll("#orders tr[data-k]").forEach(r => r.classList.toggle("ahead", +r.dataset.k >= n));
+}
+function crossed(a, b) { return b > a ? C.orders.filter(o => o[0] > a && o[0] <= b) : []; }
+let AC = null, toastTimer = null, pingTimer = null;
+function audio() { try { AC = AC || new AudioContext(); if (AC.state === "suspended") AC.resume(); } catch (e) { AC = null; } }
+function chime(up) {
+  // two soft notes, rising for a buy, falling for a sale
+  if (!$("soundChk").checked || !AC) return;
+  const t = AC.currentTime, f = up ? [660, 990] : [990, 660];
+  f.forEach((hz, k) => {
+    const o = AC.createOscillator(), g = AC.createGain(), d = t + k * 0.09;
+    o.type = "sine"; o.frequency.value = hz;
+    g.gain.setValueAtTime(0.0001, d); g.gain.exponentialRampToValueAtTime(0.05, d + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, d + 0.16);
+    o.connect(g).connect(AC.destination); o.start(d); o.stop(d + 0.18);
+  });
+}
+function alertOrders(list) {
+  if (!list.length) return;
+  const o = list[list.length - 1], buy = /^BUY/.test(o[2]);
+  const el = $("toast");
+  el.textContent = (buy ? "▲ " : "▼ ") + hms(o[0]) + "  " + o[7] + (list.length > 1 ? "  (+" + (list.length - 1) + " more)" : "");
+  el.className = "show" + (buy ? "" : " sell");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.className = buy ? "" : "sell"; }, 6000);   // fades out
+  $("chartbox").classList.add("ping");
+  clearTimeout(pingTimer); pingTimer = setTimeout(() => $("chartbox").classList.remove("ping"), 900);
+  chime(buy);
+  for (const x of list) {
+    const r = document.querySelector("#orders tr[data-k='" + C.orders.indexOf(x) + "']");
+    if (r) { r.classList.add("flash"); setTimeout(() => r.classList.remove("flash"), 6000); }
+  }
+}
+function stepTo(t) {
+  // a short step forward alerts on the orders it passes, as playing does; seeking does not
+  const a = S.tp; setTp(t);
+  if (S.tp - a <= 30000) alertOrders(crossed(a, S.tp));
 }
 function header() {
   const [me, opp] = names();
@@ -223,11 +353,14 @@ function draw() {
   const X = t => M.l + (t - t0) / S.viewW * pw;
   // visible book messages, from the one in force at t0 to the last at or before tmax
   const i0 = Math.max(0, bis(BT, t0)), i1 = bis(BT, tmax);
+  // a recorder gap breaks the lines: a step stops where the gap starts, and the next message starts a new line
+  const gapStart = (a, b) => { for (const [g0] of C.gaps) if (g0 >= a && g0 < b) return g0; return null; };
   const rows = [];
   for (let i = i0; i <= i1 && i >= 0; i++) {
     const s = sides(C.book[i]);
     const ri = realIdx(s.bs), ra = realIdx(s.as);
-    rows.push({ t: Math.max(BT[i], t0), t2: i < i1 ? Math.min(BT[i + 1], tmax) : tmax,
+    const t2 = i < i1 ? Math.min(BT[i + 1], tmax) : tmax, gs = gapStart(BT[i], t2);
+    rows.push({ t: Math.max(BT[i], t0), t2: gs == null ? t2 : Math.max(gs, t0), brk: i > 0 && gapStart(BT[i - 1], BT[i]) != null,
       ask: s.ap.length ? s.ap[0] : null, bid: s.bp.length ? s.bp[0] : null,
       rbid: ri >= 0 ? s.bp[ri] : null, rask: ra >= 0 ? s.ap[ra] : null });
   }
@@ -265,7 +398,7 @@ function draw() {
   for (const [a, b] of C.gaps) {
     if (b < t0 || a > t1) continue;
     ctx.fillStyle = "rgba(120,120,120,0.18)"; ctx.fillRect(X(Math.max(a, t0)), M.t, X(Math.min(b, t1)) - X(Math.max(a, t0)), ph);
-    ctx.fillStyle = "#8a9099"; ctx.textAlign = "left"; ctx.fillText("no recording", X(Math.max(a, t0)) + 4, M.t + 12);
+    ctx.fillStyle = "#8a9099"; ctx.textAlign = "left"; ctx.fillText("no recording", X(Math.max(a, t0)) + 4, M.t + 30);
   }
   // score lines
   const s0 = Math.max(0, bis(ST, t0)), s1 = bis(ST, tmax);
@@ -294,10 +427,10 @@ function draw() {
       if (!S.full && r.t > tmax - EASE_MS) break;     // app view: the last 0.2 s is the eased end, drawn below
       const v = fn(r); if (v == null) { on = false; continue; }
       const y = Y(v);
-      if (!on) { ctx.moveTo(X(r.t), y); on = true; } else ctx.lineTo(X(r.t), y);
+      if (!on || r.brk) { ctx.moveTo(X(r.t), y); on = true; } else ctx.lineTo(X(r.t), y);
       if (S.full) ctx.lineTo(X(r.t2), y);     // full view: steps; app view: point to point, as the app joins them
     }
-    if (!S.full && rows.length) {
+    if (!S.full && rows.length && gapStart(rows[rows.length - 1].t, tmax) == null) {
       const e = easedNow(rows, fn, tmax);
       if (e != null) { if (on) ctx.lineTo(X(tmax), Y(e)); else ctx.moveTo(X(tmax), Y(e)); }
     }
@@ -368,7 +501,7 @@ function draw() {
     ctx.fillStyle = "#6f7680"; ctx.textAlign = "left";
     if (W - M.r - xa > 160) ctx.fillText("hidden until your notes are saved", xa + 8, M.t + ph / 2);
   }
-  if (xm >= M.l && xm <= W - M.r) {
+  if (LOCK && xm >= M.l && xm <= W - M.r) {     // without the lock the orders' marks show where the user traded
     ctx.strokeStyle = "#f2c94c"; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(xm, M.t); ctx.lineTo(xm, H - M.b); ctx.stroke(); ctx.setLineDash([]);
   }
   const xp = X(tmax);
@@ -393,14 +526,18 @@ function draw() {
 }
 
 function scoreAt(t) { const i = bis(ST, t); return i >= 0 ? C.score[i] : null; }
+// The score recorder runs on the same laptop as the book's: a recorder gap that began after the score's last change
+// (the laptop asleep) means the score in force may be stale.
+function staleSince(sc, t) { for (const [a] of C.gaps) if (sc && a >= sc[0] && a < t) return a; return null; }
+function staleNote(sc, t) { const a = staleSince(sc, t); return a == null ? "" : " (not recorded since " + hms(a).slice(0, 5) + ": may be stale)"; }
 function drawLadder() {
   const t = Math.min(S.tp, S.limit);
   const sc = scoreAt(t), [me, opp] = names();
-  let html = "<b>" + hms(t) + "</b> <span class='muted'>(" + rel(t) + " from the moment)</span><br>";
+  let html = "<b>" + hms(t) + "</b> <span class='muted'>(" + rel(t) + " from " + (C.moment_name || "the moment") + ")</span><br>";
   if (sc) {
     const line = S.focusYes ? sc[1] : flipLine(sc[1]);
     const nxt = sc[3] == null ? null : (sc[3] === 1) === S.focusYes ? me : opp;
-    html += "Score (" + me + " first): <b>" + (line || "?") + "</b>" + (nxt ? "<br>Serving next: " + nxt : "");
+    html += "Score (" + me + " first): <b>" + (line || "?") + "</b>" + esc(staleNote(sc, t)) + (nxt ? "<br>Serving next: " + nxt : "");
   }
   $("now").innerHTML = html;
   $("fullside").style.display = S.full ? "" : "none"; $("appside").style.display = S.full ? "none" : "";
@@ -453,21 +590,22 @@ function drawLadder() {
 function status() {
   $("clock").textContent = hms(Math.min(S.tp, S.limit)) + " · " + rel(Math.min(S.tp, S.limit));
   $("status").textContent = (S.play ? "playing " + S.speed + "x" : "paused") + " · window " + Math.round(S.viewW / 1000) + " s" +
-    (S.limit < C.end_ms ? " · the match after the moment is hidden" : " · full match shown");
+    (!LOCK ? "" : S.limit < C.end_ms ? " · the match after the moment is hidden" : " · full match shown");
 }
 
 // ---------- controls ----------
 function setTp(t) { S.tp = clamp(t, C.start_ms, S.limit); $("seek").value = S.tp; if (S.follow) S.viewEnd = S.tp + 0.08 * S.viewW; S.dirty = true; }
 function togglePlay() {
   if (!C) return;
+  audio();                     // the chime's audio starts on a click or key, as browsers require
   if (!S.play && S.tp >= S.limit) setTp(S.limit - 60000);
   S.play = !S.play; $("playBtn").textContent = S.play ? "Pause" : "Play"; S.dirty = true;
 }
 function speedStep(d) { const sel = $("speedSel"); sel.selectedIndex = clamp(sel.selectedIndex + d, 0, sel.options.length - 1); S.speed = +sel.value; S.dirty = true; }
 function toggleFull() { S.full = !S.full; $("viewBtn").classList.toggle("on", S.full); S.dirty = true; }
-$("b30").onclick = () => setTp(S.tp - 30000); $("b10").onclick = () => setTp(S.tp - 10000); $("f10").onclick = () => setTp(S.tp + 10000);
+$("b30").onclick = () => setTp(S.tp - 30000); $("b10").onclick = () => setTp(S.tp - 10000); $("f10").onclick = () => { audio(); stepTo(S.tp + 10000); };
 $("playBtn").onclick = togglePlay;
-$("stopBtn").onclick = () => { S.play = false; $("playBtn").textContent = "Play"; setTp(C.moment_ms); S.viewEnd = S.tp + 0.08 * S.viewW; };
+$("stopBtn").onclick = () => { S.play = false; $("playBtn").textContent = "Play"; setTp(C.open_ms); S.viewEnd = S.tp + 0.08 * S.viewW; };
 $("speedSel").onchange = e => { S.speed = +e.target.value; S.dirty = true; };
 $("winSel").onchange = e => setWindow(+e.target.value);
 $("followChk").onchange = e => { S.follow = e.target.checked; if (S.follow) S.viewEnd = S.tp + 0.08 * S.viewW; S.dirty = true; };
@@ -476,9 +614,19 @@ $("viewBtn").onclick = toggleFull;
 $("focusBtn").onclick = () => { S.focusYes = !S.focusYes; header(); S.dirty = true; };
 $("caseSel").onchange = e => loadCase(e.target.value);
 $("saveBtn").onclick = () => {
+  clearTimeout(pending); pending = null;
   const st = Object.assign(saved(), formValues(), { saved_at: new Date().toISOString() });
   store(st); fillForm(st);
 };
+$("notes").addEventListener("input", scheduleDraft);
+$("orders").addEventListener("input", scheduleDraft);
+$("orders").addEventListener("click", e => {
+  const k = e.target.dataset && e.target.dataset.go;
+  if (k == null) return;
+  S.play = false; $("playBtn").textContent = "Play";
+  setTp(C.orders[+k][0] - 30000); S.viewEnd = S.tp + 0.08 * S.viewW;
+});
+window.addEventListener("beforeunload", flushDraft);
 $("revealBtn").onclick = () => {
   const st = saved(); if (!st.saved_at) return;
   if (!confirm("Show the rest of the match? This is recorded with your notes.")) return;
@@ -486,10 +634,18 @@ $("revealBtn").onclick = () => {
   S.limit = C.end_ms; setSeek(); S.dirty = true;
 };
 $("csvBtn").onclick = () => {
-  const cols = ["batch", "id", "label", "why", "exitplan", "fullnotes", "looked", "remember", "saved_at", "revealed_at"];
+  // one row per case, or per order where the case has the user's orders (each order's note beside the case's notes)
+  flushDraft();
+  const byOrder = CASES.some(c => c.orders && c.orders.length);
+  const cols = ["batch", "id", "label"].concat(byOrder ? ["order_id", "order_time", "order", "order_note"] : [],
+    FORM.map(f => f.key), ["edited_at", "saved_at", "revealed_at"]);
   const q = v => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
   const lines = [cols.join(",")];
-  for (const c of CASES) { const st = saved(c.id); lines.push([BATCH, c.id, c.label, st.why, st.exitplan, st.fullnotes, st.looked, st.remember, st.saved_at, st.revealed_at].map(q).join(",")); }
+  for (const c of CASES) {
+    const st = saved(c.id), head = [BATCH, c.id, c.label], tail = FORM.map(f => st[f.key]).concat([st.edited_at, st.saved_at, st.revealed_at]);
+    if (c.orders && c.orders.length) for (const [oid, ot, od] of c.orders) lines.push(head.concat([oid, ot, od, (st.orders || {})[oid]], tail).map(q).join(","));
+    else lines.push(head.concat(byOrder ? ["", "", "", ""] : [], tail).map(q).join(","));
+  }
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" }));
   a.download = "replay_notes_" + BATCH + ".csv"; a.click();
@@ -498,7 +654,7 @@ document.addEventListener("keydown", e => {
   if (["TEXTAREA", "INPUT", "SELECT"].includes(e.target.tagName) && e.target.type !== "range" && e.target.type !== "checkbox") return;
   if (e.code === "Space") { e.preventDefault(); togglePlay(); }
   else if (e.key === "ArrowLeft") { e.preventDefault(); setTp(S.tp - (e.shiftKey ? 30000 : 10000)); }
-  else if (e.key === "ArrowRight") { e.preventDefault(); setTp(S.tp + (e.shiftKey ? 30000 : 10000)); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); audio(); stepTo(S.tp + (e.shiftKey ? 30000 : 10000)); }
   else if (e.key === "s" || e.key === "S") $("stopBtn").click();
   else if (e.key === "f" || e.key === "F") toggleFull();
   else if (e.key === "+" || e.key === "=") speedStep(1);
@@ -527,15 +683,21 @@ window.addEventListener("resize", () => { S.dirty = true; });
 
 function frame(now) {
   if (S.play && C) {
+    const a = S.tp;
     S.tp = Math.min(S.limit, S.tp + (now - S.last) * S.speed);
+    const hit = crossed(a, S.tp);
+    if (hit.length && $("pauseChk").checked) {          // stop on the first order reached
+      S.tp = hit[0][0]; S.play = false; $("playBtn").textContent = "Play"; alertOrders([hit[0]]);
+    } else alertOrders(hit);
     if (S.tp >= S.limit) { S.play = false; $("playBtn").textContent = "Play"; }
     if (S.follow) S.viewEnd = S.tp + 0.08 * S.viewW;
     $("seek").value = S.tp; S.dirty = true;
   }
   S.last = now;
-  if (S.dirty && C) { draw(); drawLadder(); status(); S.dirty = false; }
+  if (S.dirty && C) { draw(); drawLadder(); status(); markPassed(); S.dirty = false; }
   requestAnimationFrame(frame);
 }
+buildForm();
 for (const c of CASES) { const o = document.createElement("option"); o.value = c.id; o.textContent = c.label; $("caseSel").appendChild(o); }
 if (CASES.length) loadCase(CASES[0].id);
 requestAnimationFrame(frame);
