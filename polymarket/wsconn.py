@@ -1,10 +1,10 @@
 """Opening an authenticated websocket.
 
-open_ws's defaults are the trader's: pings every 5 s with a 5 s timeout, so a
-dead connection (a Wi-Fi drop kills one silently) is noticed within ~10 s and
-the runner stops trading on a book it can no longer see. The recorder
-(recorder/ws.py) passes the library's defaults (20 s) instead; a trader needs
-to know sooner.
+open_ws's defaults suit a program that trades: pings every 5 s with a 5 s timeout,
+so a dead connection (a Wi-Fi drop kills one silently) is noticed within ~10 s
+and it stops trading on a book it can no longer see. The recorder
+(recorder/ws.py) passes the library's defaults (20 s) instead; a trading
+program needs to know sooner.
 """
 import os
 from typing import Any

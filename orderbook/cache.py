@@ -1,6 +1,6 @@
 """The level columns of each book hour stored once, so a reader does not compute them from the depth lists again.
 
-Measured 2026-12-10 on a real 60-match market_stats job (research/build_bench/layer_measure.py): its book loaded in
+Measured 2026-12-10 on a real 60-match build job of a downstream table: its book loaded in
 2.3 s with the level columns computed from the hour files sorted by market, 0.5 s with them stored, the same frames;
 the job took 5.1 s against 3.7 s. The hour files stay what the recorder received; the computed numbers live here, so a
 change to their definitions rebuilds this cache (minutes) and never the book.

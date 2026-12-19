@@ -5,8 +5,8 @@ spread): player A is the long side (YES ask, YES bid), player B the short side (
 B's bid is 1 - YES ask). Dashed lines mark the scheduled start and the settlement; stretches without a
 price (paused, crossed, settled, not recorded) are shaded. With trades (websocket only) each trade is a
 dot on the line of the player the taker bought, sized by quantity, and a lower panel shows the volume
-per minute split the same way. Marks (time, price, label) go on top: the hook for research code to show
-its own points (a pre-match price, a trigger) without this package knowing any strategy.
+per minute split the same way. Marks (time, price, label) go on top: the hook for the caller's own points
+(a pre-match price, an event) without this package knowing what they mean.
 """
 from collections.abc import Sequence
 from dataclasses import dataclass

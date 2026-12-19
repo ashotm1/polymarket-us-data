@@ -1,6 +1,6 @@
 """Exchange timestamps ('2026-10-17T09:33:37.097787058Z') as datetimes, unix seconds or microseconds.
 
-Shared by the trader and the recorders. datetime.fromisoformat reads
+Shared by every reader of exchange times. datetime.fromisoformat reads
 the 'Z' and the nine-digit fractions the exchange sends, keeping six digits
 (truncated, not rounded: Python datetimes cannot hold nanoseconds). A time
 with no zone is taken as UTC, which is what the exchange means.

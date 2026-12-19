@@ -7,7 +7,7 @@ Market Report.
     .venv/Scripts/python.exe fetch/fetch_exchange_reports.py --limit 2  # quick test
 
 Both are static files on polymarketexchange.com (CloudFront, not the API gateway, so they do not
-count against the API rate limit the trader uses), one CSV per business day, listed with size,
+count against the API's per-IP rate limit), one CSV per business day, listed with size,
 lastModified and eTag in a manifest.json beside them. No key. The docs pages are faqs/execution-tape
 and faqs/eod-reporting.
 
@@ -39,7 +39,7 @@ is written under a temp name and renamed only after both pass, so a crash or a c
 leaves a file that looks done. Re-run to resume; failures are listed and the exit code is 1. Stops
 if free disk space falls under 5 GB.
 
-Newest days first. Two downloads at a time by default: the trader and the recorders share this
+Newest days first. Two downloads at a time by default: the recorders and any trading program share this
 connection, so do not saturate it while they run (--workers to change).
 """
 import argparse
@@ -61,7 +61,7 @@ from paths import data
 SITE = "https://www.polymarketexchange.com/files/"
 REPORTS = {"tape": ("time-and-sales", "time_and_sales"),            # name on the site, folder in raw/
            "dmr": ("daily-market-report", "daily_market_report")}
-HEADERS = {"User-Agent": "kelly-table-share"}
+HEADERS = {"User-Agent": "polymarket-us-data"}
 TIMEOUT = 30            # seconds without data before a read gives up
 CHUNK = 1 << 20
 TRIES = 3

@@ -109,7 +109,7 @@ def find_markets(leagues):
     found, off, empty = set(), 0, 0
     while empty < 3:   # an empty page can appear mid-list, so stop after three
         req = urllib.request.Request(f"{GATEWAY}/v1/markets?closed=false&limit=500&offset={off}",
-                                     headers={"User-Agent": "kelly-table-share"})
+                                     headers={"User-Agent": "polymarket-us-data"})
         for attempt in range(5):
             try:
                 with urllib.request.urlopen(req, timeout=30) as r:

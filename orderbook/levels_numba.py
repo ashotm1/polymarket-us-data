@@ -1,6 +1,6 @@
 """The level columns of orderbook.levels, written for one message and compiled with Numba: the same numbers, computed
 two ways from one function (`side_row`): over a whole book hour (`table_levels`, what the cache builder would call)
-and on one message at a time (`message_levels`, what the trader calls).
+and on one message at a time (`message_levels`, what a live program calls).
 
 Same definitions as orderbook.levels (see its docstring for each column), in the same order (levels.LEVEL_COLS, 20
 columns: bid's ten, then ask's ten). The loop walks a side's levels best first, once:
@@ -15,14 +15,14 @@ contracts, so a message's running size is off by about 4e-6, past EPS, and when 
 1,000 contracts the walk reads the next level, 1-2c too far. This is a latent error of whole-hour calls: the cache
 builder (orderbook.cache) calls it 65,536 rows at a time, which keeps the total small, and the cache of 2026-12-15 holds
 no such value; `levels.level_rows` over each whole hour of that day differs from this function in 142 values (6 hours,
-the most in 06: 56, 15: 13), and decimal arithmetic agrees with this function on all 142 (tests/features/day_check.py).
+the most in 06: 56, 15: 13), and decimal arithmetic agrees with this function on all 142.
 This function has no such error, and it equals the NumPy code on every other value.
 
-Measured on that hour (notes/architecture_review.md): 0.78 us a message over the whole hour (NumPy: 4.8-5.7) and 0.90 us
+Measured on that hour: 0.78 us a message over the whole hour (NumPy: 4.8-5.7) and 0.90 us
 one message at a time from arrays (the NumPy code: 410-510 us, a one-row Arrow table per call).
 
-Why a file of its own: derive.market_stats.stamp() hashes the code of orderbook/levels.py as a whole file, so any
-function added there makes the next market_stats build a full one (25 min). The cache (orderbook.cache) and
+Why a file of its own: a downstream table's build stamps the code of orderbook/levels.py as a whole file, so any
+function added there makes that table's next build a full one (25 min). The cache (orderbook.cache) and
 levels.level_rows still use the NumPy code, so no stamp changes. Moving this function into levels.py and switching the
 cache to it belongs to the bundled rebuild that the stamp change forces anyway.
 
@@ -103,8 +103,8 @@ def table_row_loop(bpx, bsz, boff, apx, asz, aoff, best_bid, best_ask, out):
 
 def message_levels(bid_px: Sequence[float], bid_sz: Sequence[float], ask_px: Sequence[float], ask_sz: Sequence[float],
                    best_bid: float, best_ask: float) -> list[float]:
-    """The 20 level values (levels.LEVEL_COLS order) of one message given as Python lists, best level first: what the
-    trader calls on each book message."""
+    """The 20 level values (levels.LEVEL_COLS order) of one message given as Python lists, best level first: what a
+    live program calls on each book message."""
     out = np.empty(2 * PER_SIDE)
     message_row(np.asarray(bid_px, float), np.asarray(bid_sz, float), np.asarray(ask_px, float),
                 np.asarray(ask_sz, float), best_bid, best_ask, out)

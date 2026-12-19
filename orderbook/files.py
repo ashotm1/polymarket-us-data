@@ -203,6 +203,28 @@ def recorder_gaps(days):
     return pd.DataFrame(sorted(out), columns=["gap_start", "gap_end"])
 
 
+def uptime(gs, ge):
+    """G(x): seconds of recorder uptime from the epoch to x (the gaps gs-ge, as from recorder_gaps, taken out).
+    Moved here from the match tables' code on 2026-12-19."""
+    lens = ge - gs
+    cum = np.r_[0.0, np.cumsum(lens)]
+
+    def G(x):
+        x = np.asarray(x, float)
+        if not len(gs):
+            return x
+        i = np.searchsorted(gs, x, side="right") - 1
+        ii = np.maximum(i, 0)
+        lost = np.where(i < 0, 0.0, cum[ii] + np.clip(x - gs[ii], 0, lens[ii]))
+        return x - lost
+    return G
+
+
+def overlap(gs, ge, a, b):
+    """Seconds of [a, b] inside the gaps gs-ge."""
+    return float(np.clip(np.minimum(ge, b) - np.maximum(gs, a), 0, None).sum())
+
+
 def market_table(files, fm):
     """One row per market in the index: rows, OPEN rows, arrival span, first OPEN time, hour files, the close (the
     first EXPIRED or CLOSED arrival, or the last arrival when stale), close_state, and whether its book is complete

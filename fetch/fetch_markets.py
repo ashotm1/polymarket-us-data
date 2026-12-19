@@ -36,7 +36,7 @@ from paths import data
 
 GATEWAY = "https://gateway.polymarket.us"
 LIST = GATEWAY + "/v1/markets?closed=true&categories=sports&limit=500&offset="
-HEADERS = {"User-Agent": "kelly-table-share"}
+HEADERS = {"User-Agent": "polymarket-us-data"}
 PAGE = 500
 BATCH = 8            # pages fetched at once, one thread each
 TIMEOUT = 15         # seconds; a full page is a few hundred KB

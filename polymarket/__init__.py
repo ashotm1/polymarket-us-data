@@ -1,4 +1,4 @@
-"""Our layer on top of the polymarket_us SDK: what the trader and the recorders both need to talk to Polymarket US.
+"""Our layer on top of the polymarket_us SDK: what the recorders and any other program need to talk to Polymarket US.
 
 The SDK signs requests and wraps the REST endpoints. This adds what it does
 not have: authenticated websocket connections with our settings (wsconn),

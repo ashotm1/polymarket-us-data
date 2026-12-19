@@ -1,7 +1,7 @@
-# Credentials. POLYMARKET_KEY_ID / POLYMARKET_SECRET_KEY live here.
+# Credentials. POLYMARKET_KEY_ID / POLYMARKET_SECRET_KEY live here. The template .env.example is tracked already,
+# which this pattern does not undo (no negation here: it would make the folder's second, private history take it too).
 .env
 .env.*
-!.env.example
 
 # Raw activity dumps: 325 MB across three files, and two of them are over
 # GitHub's 100 MB hard limit so they cannot be pushed without LFS. They are
@@ -23,12 +23,6 @@ data/
 # Editor settings: personal, not part of the project.
 .vscode/
 .claude/settings.local.json
-
-# kelly/size.py appends every sizing call here: personal betting notes.
-kelly/forecast_log.csv
-
-# The runner's own settings (limits, strategy); trader/trader.example.toml is the template.
-trader/trader.toml
 
 # Type-checker and test caches.
 .mypy_cache/

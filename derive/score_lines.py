@@ -1,10 +1,10 @@
-"""The score feed's lines, read from the raw files once: what market_stats' score feed and the tennis and table-tennis
-parsers take from data/raw/scores, kept so that a build does not decompress and decode every raw line again.
+"""The score feed's lines, read from the raw files once: what the tennis and table-tennis score parsers (and any
+other reader of the feed) take from data/raw/scores, kept so that a build does not decompress and decode every raw line again.
 
     python -m derive.score_lines build     # the day folders changed since the last build (the readers do it too)
 
-Why (2026-12-07): each market_stats build decoded the whole score history three times (the score feed and the two
-parsers, about 1.2 s, 0.7 s and 0.7 s of one core per day of files), and the parsers then looped over pandas rows;
+Why (2026-12-07): each build of a downstream table decoded the whole score history three times (its score feed and
+the two parsers, about 1.2 s, 0.7 s and 0.7 s of one core per day of files), and the parsers then looped over pandas rows;
 together about 4 of the build's 6 minutes of setup on 2026-12-06.
 
 Layout: data/derived/score_lines/<day>.parquet, one file per raw day folder (data/raw/scores/<day>/<hour>.jsonl.gz),

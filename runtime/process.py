@@ -1,6 +1,6 @@
 """One copy at a time, a restart after a crash, and the API key from .env.
 
-Shared by the runner (python -m trader) and the recorders, so all three lock,
+Shared by the recorders and any other long-running program, so they all lock,
 restart and read .env the same way.
 """
 import os

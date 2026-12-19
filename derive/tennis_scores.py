@@ -135,7 +135,7 @@ def build_scores(workers=3):
     """(one row per tennis score change, one row per event with its team ids and names), from the score feed's lines
     as derive/score_lines keeps them (score_file's rows, read once per raw file). The loop runs on plain arrays with
     parse memoised per score text, and the lag's times are parsed in one call (score_lines.iso_seconds); until
-    2026-12-07 it decoded every raw file and looped over pandas rows (about 3 min of each market_stats build)."""
+    2026-12-07 it decoded every raw file and looped over pandas rows (about 3 min of each downstream build)."""
     li = score_lines.lines(("tennis",), columns=["new", "slug", "recv", "upd", "score", "period", "ended", "server",
                                                  "teams2", "team0_id", "team1_id", "team0", "team1", "series",
                                                  "start"], workers=workers)

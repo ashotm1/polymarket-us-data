@@ -4,14 +4,14 @@ compute them from the depth lists again.
     python -m derive.book_levels build            # cache files missing or stale: new hours, changed hours, new code
     python -m derive.book_levels check [--n 12]   # random hours: frames through the cache equal to computed ones
 
-The evening run builds it before market_stats. An hour's cache file is written once and used only while it matches
+The evening run (derive.daily) builds it for the new hours. An hour's cache file is written once and used only while it matches
 its hour file and the level code (orderbook.cache.valid); a stale one is written again here, and until then
 orderbook.read computes the columns, so nothing reads a wrong number in between.
 
 Until 2026-12-10 this module wrote the book by market into one file per close day, with the markets that closed late
 added the next night. That rewrite of a day file ran out of memory on 12-08 and 12-09, and a close day is complete
 only 2 days after it ends. The hour files are now sorted by market as they are written (recorder/ws_to_parquet.py),
-so they are the book by market, and this module keeps only the computed columns (notes/book_layer_plan.md).
+so they are the book by market, and this module keeps only the computed columns.
 """
 import argparse
 import os

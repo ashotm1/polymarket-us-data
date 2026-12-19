@@ -24,7 +24,7 @@ data/derived/ws/ (gitignored there, rebuildable in minutes):
 Both are sorted by market (since 2026-12-10): a stable sort by slug, so each market's rows are one run, in the
 order they arrived (the raw files' order), and rows without a slug come last; zstd level 9, row groups of 65,536
 rows, so a read filtered to some markets decodes little else. A file is written once, when its hour is over
-(rebuilt only when its raw files change). Why sorted (notes/book_layer_plan.md): every reader wants the book by
+(rebuilt only when its raw files change). Why sorted: every reader wants the book by
 market, and a file keyed by arrival hour is complete when the hour ends, so nothing waits or is rewritten; sorted,
 the busiest hour (2026-11-10 16:00, 1.39M book rows) went from 82 MB to 41 MB. The sort takes up to SORT_ROWS rows
 at a time, each run read from the hour's raw-order file with a filter: held whole, that hour peaked at 2.3 GB.

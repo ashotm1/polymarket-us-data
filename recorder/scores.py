@@ -67,7 +67,7 @@ log = LogFile(LOGS, "record", ("STATUS",)).write
 
 
 def get(path):
-    req = urllib.request.Request(GATEWAY + path, headers={"User-Agent": "kelly-table-share",
+    req = urllib.request.Request(GATEWAY + path, headers={"User-Agent": "polymarket-us-data",
                                                           "Accept-Encoding": "gzip"})
     with urllib.request.urlopen(req, timeout=10) as r:
         body = r.read()

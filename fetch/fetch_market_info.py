@@ -9,8 +9,8 @@ Which markets: the score feed (data/raw/scores, recorder/scores.py) names every 
 slug is aec- + the event's slug. An event counts once its last line is over an hour old. A market saved
 before it resolved is asked again on the next run, until it has resolved.
 
-GET /v1/market/slug/<slug> (public, no key) on the API gateway, so it shares the trader's per-IP rate limit:
-RPS requests a second at most, 5 s timeout, 3 tries. derive/daily.py runs it only while the trader is off.
+GET /v1/market/slug/<slug> (public, no key) on the API gateway, so it shares the per-IP rate limit with any other API client:
+RPS requests a second at most, 5 s timeout, 3 tries. derive/daily.py skips it while a program named by --api-user runs.
 
 Output, raw and append-only:
   data/raw/market_info/<UTC date>.jsonl.gz   one line per answer: {"recv": unix s, "slug": ..., "market": {...}}
@@ -33,7 +33,7 @@ from concurrent.futures import ThreadPoolExecutor
 from paths import data
 
 GATEWAY = "https://gateway.polymarket.us"
-HEADERS = {"User-Agent": "kelly-table-share"}
+HEADERS = {"User-Agent": "polymarket-us-data"}
 SPORTS = ("tennis", "table-tennis", "esports")
 OUT = data(os.path.join("raw", "market_info"))
 INDEX = os.path.join(OUT, "index.csv")

@@ -1,6 +1,6 @@
 """The plain-text log every program writes, in one format.
 
-The runner (trader/journal.py) and both recorders write
+Both recorders and the other long-running programs write
 "<local date time> <KIND, padded to 9> <text>" to <prefix>-<local date>.log,
 and also to problems.log unless the kind is routine, so problems.log holds
 only what needs attention.

@@ -1,6 +1,6 @@
 """Building the tables in data/derived from what recorder/ and fetch/ saved in data/raw.
 
-Each module reads raw recordings or downloads and writes rebuildable tables (not in git); research reads
+Each module reads raw recordings or downloads and writes rebuildable tables (not in git); analysis reads
 the tables, never the raw files.
 
 markets:        the market list pages -> markets.csv (one row per market) and per-league stats.
@@ -15,10 +15,9 @@ book_levels:    the ws book hour files -> the level columns of each hour's OPEN 
                 of orderbook.cache), one file per hour.
 score_lines:    the raw score files -> the score feed's lines of the tracked sports, one file per day, read once.
 tennis_scores:  the score feed's tennis lines -> one row per score change (parsed sets, games, points).
-market_stats:   the ws book, the tape and the score feed -> one row per in-play match-winner market, and
-                one row per tennis score change.
+table_tennis_scores: the same for table tennis.
 daily:          the evening run: fetch the new report days and market info (and weekly the market list), build
-                the new fills days, then rebuild results, book_levels, market_stats, set_ends and moments_joined.
+                the new fills days, then rebuild results and book_levels.
 """
 import ctypes
 import json
@@ -55,7 +54,7 @@ def write_json(obj: object, path: str) -> None:
 
 def memory() -> tuple[float, float]:
     """(GB of RAM available on the machine, GB this process has held in RAM at most: its peak working set), for the
-    build logs: a build slows sharply once its workers no longer fit in RAM (notes on the market_stats build,
+    build logs: a build slows sharply once its workers no longer fit in RAM (seen on a large table's build,
     2026-12-07). NaN where they cannot be read (not Windows)."""
     if sys.platform != "win32":
         return float("nan"), float("nan")

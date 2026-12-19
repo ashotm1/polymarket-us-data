@@ -1,4 +1,4 @@
-"""One market's book messages across the hour files, with the level columns: what market_stats and research load.
+"""One market's book messages across the hour files, with the level columns: what a per-market reader loads.
 
 A frame per market: its OPEN messages from the hour files of book_files(a, b), in file order, then stably sorted by
 time (ties keep the arrival order: the earlier file, then the row in it), with the columns levels.FRAME_COLS and

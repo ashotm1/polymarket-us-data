@@ -93,7 +93,7 @@ MAX_RPS = 18.0         # documented public limit is 20 req/s per IP
 FINAL = {"ok", "empty", "http400", "http404", "badformat"}
 INDEX_COLS = ["slug", "sport", "status", "points", "first_ts", "last_ts", "start_ts",
               "end_ts", "fetched_at"]
-HEADERS = {"User-Agent": "kelly-table-share"}
+HEADERS = {"User-Agent": "polymarket-us-data"}
 
 t0 = time.time()
 print_lock = threading.Lock()

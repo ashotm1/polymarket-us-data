@@ -38,7 +38,7 @@ MAX_RETRIES = 5
 
 def get(path: str) -> Any:
     """GET a gateway path as JSON. None on 404, backoff on 429."""
-    req = urllib.request.Request(GATEWAY + path, headers={"User-Agent": "kelly-table-share"})
+    req = urllib.request.Request(GATEWAY + path, headers={"User-Agent": "polymarket-us-data"})
     for attempt in range(MAX_RETRIES):
         try:
             with urllib.request.urlopen(req, timeout=20) as r:

@@ -1,7 +1,7 @@
-"""Subscriptions to /v1/ws/markets for a changing set of markets, shared by the runner and the recorder.
+"""Subscriptions to /v1/ws/markets for a changing set of markets, used by the recorder.
 
-trader/market_stream.py parses books and trades on top of it; recorder/ws.py
-writes the raw messages to files. The pool itself only keeps the
+recorder/ws.py writes the raw messages to files; a live program can parse
+books and trades on top of the same pool. The pool itself only keeps the
 subscriptions in line with `wanted` and hands every message to on_message.
 
 - Markets go in batches of up to BATCH, each a pair of subscriptions:

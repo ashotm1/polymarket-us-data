@@ -117,7 +117,7 @@ const BATCH = /*BATCH*/"";
 const LOCK = /*LOCK*/true;          // hide what follows the moment until the notes are saved
 const STORE = /*STORE*/null;        // the name the notes are kept under (the batch when null)
 const KEY = "replay:" + (STORE || BATCH) + ":";
-// the notes' fields: the batch's own, or these (the walkthrough of past entries, notes/replay_review.md)
+// the notes' fields: the batch's own, or these (a journal of past entries)
 const FORM = /*FORM*/null || [
   { key: "why", label: "Why did you enter here?", kind: "text" },
   { key: "exitplan", label: "Exit plan at the time", kind: "text" },
