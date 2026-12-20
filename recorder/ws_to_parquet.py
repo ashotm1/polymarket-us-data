@@ -453,12 +453,13 @@ def build(hour, out=None):
             + (f"{slow} pieces line by line, " if slow else "") + f"{time.time() - t0:.0f}s")
 
 
-def raw_hours():
-    """{(date, HH): [raw files]} over both layouts and both formats, each hour's files in reading order: by
-    folder (the first day's mixed layout, then book, other, trades), then part (storage.next_part)."""
+def raw_hours(raw=None):
+    """{(date, HH): [raw files]} under raw (default RAW), over both layouts and both formats, each hour's files in
+    reading order: by folder (the first day's mixed layout, then book, other, trades), then part (storage.next_part)."""
+    raw = raw or RAW
     groups = {}
     for ext in ("gz", "zst"):
-        for f in glob.glob(os.path.join(RAW, "*", f"*.jsonl.{ext}")) + glob.glob(os.path.join(RAW, "*", "*", f"*.jsonl.{ext}")):
+        for f in glob.glob(os.path.join(raw, "*", f"*.jsonl.{ext}")) + glob.glob(os.path.join(raw, "*", "*", f"*.jsonl.{ext}")):
             parts = os.path.normpath(f).split(os.sep)
             date, m = parts[-2], PART.match(parts[-1])
             if m and re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
@@ -466,15 +467,17 @@ def raw_hours():
     return {k: sorted(v, key=lambda f: (os.path.dirname(f), part_of(os.path.basename(f)))) for k, v in groups.items()}
 
 
-def hours(rebuild):
-    """Finished UTC hours whose Parquet is missing or older than their raw files."""
-    groups = raw_hours()
+def hours(rebuild, raw=None, out=None):
+    """Finished UTC hours under raw (default RAW) whose Parquet under out (default OUT) is missing or older than
+    their raw files."""
+    out = out or OUT
+    groups = raw_hours(raw)
     current = datetime.now(timezone.utc).strftime("%Y-%m-%d %H")
     todo = []
     for (date, hh), files in sorted(groups.items()):
         if f"{date} {hh}" >= current:
             continue
-        outs = [os.path.join(OUT, c, date, f"{hh}.parquet") for c in ("trades", "book")]
+        outs = [os.path.join(out, c, date, f"{hh}.parquet") for c in ("trades", "book")]
         newest_in = max(os.path.getmtime(f) for f in files)
         if not rebuild and all(os.path.exists(o) and os.path.getmtime(o) > newest_in for o in outs):
             continue
