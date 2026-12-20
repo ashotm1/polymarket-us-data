@@ -18,6 +18,7 @@ An independent project, not affiliated with or endorsed by Polymarket.
 | `derive/` | Tables built from the raw data: markets, price history, results, fee schedule, scores, and fills (the tape joined to the websocket trades, with taker side). `derive.daily` is the nightly run |
 | `charts/` | Interactive price charts and book replay pages |
 | `deploy/` | Running the recorders on a rented Linux server: one-time setup, shipping committed code, copying finished hours back |
+| `bench/` | Measuring a server: build speed at several worker counts, and reads from the provider's bucket against its own disk |
 
 Recorders and downloads write append-only files to `data/raw/`. Everything in `data/derived/` can be rebuilt from them.
 `data/` is local and not under version control.
@@ -49,6 +50,7 @@ For an Ubuntu server reached by an alias in `~/.ssh/config` (`HostName`, `User a
 python -m deploy.provision HOST [--login ubuntu]   # once: updates, firewall, keys-only SSH, user app, Python
 python -m deploy.ship HOST --role recorders        # the committed code and the scope file; restarts on change
 python -m deploy.pull HOST                         # finished hours into data/servers/HOST/raw/
+python -m deploy.push HOST PATH...                 # files of data/ to the server, at the same paths
 ```
 
 The recorders run there as systemd user services (`deploy/services/`), restarted after any exit. The websocket

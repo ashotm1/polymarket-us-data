@@ -11,6 +11,9 @@ next ship, which restarts the services when a data file changed. It also needs t
 POLYMARKET_SECRET_KEY in ~/app/secrets.env): it opens a signed websocket. The score recorder needs no key. Two
 probes run beside them: the exchange's latency once a minute (polymarket.latency) and the machine's load
 (deploy.monitor), each into its own folder of data/raw.
+
+bench: the recorders, plus the code of the builds that bench/ times (recorder.ws_to_parquet, derive.book_levels with
+orderbook/), for the server trial. bench/ starts no service: it is run by hand over ssh (bench/__init__.py).
 """
 from dataclasses import dataclass
 
@@ -26,4 +29,8 @@ ROLES = {
     "recorders": Role(code=("deploy", "polymarket", "recorder", "runtime", "requirements.txt"),
                       data=("derived/league_stats.csv",),
                       services=("recorder-ws", "recorder-scores", "latency", "machine")),
+    "bench": Role(code=("bench", "deploy", "derive", "orderbook", "polymarket", "recorder", "runtime",
+                        "requirements.txt"),
+                  data=("derived/league_stats.csv",),
+                  services=("recorder-ws", "recorder-scores", "latency", "machine")),
 }

@@ -2,20 +2,20 @@
 
     python -m deploy.pull HOST [--to DIR] [--min-age 10] [--dry-run]
 
-From the server's ~/app/data/raw/{ws,scores,latency,machine}/ into DIR, in the same layout. DIR defaults to data/servers/HOST/raw/,
-kept apart from the laptop's own recordings while the two are compared (both write files of the same names).
+From the server's ~/app/data/raw/{ws,scores,latency,machine}/ into DIR, in the same layout. DIR defaults to
+data/servers/HOST/raw/, kept apart from the laptop's own recordings while the two are compared (both write files of
+the same names).
 
 Copied: each hour file (`<date>/<hour>[.n].jsonl.zst`, `.jsonl.gz`) whose hour ended at least --min-age minutes ago
-and that DIR lacks or holds at another size, and each log or CSV file whose size differs. An hour file is complete about a
-minute after its hour (the recorders write once a minute and close an hour at their first write after it), so 10
-minutes leaves room; a file copied earlier could be half-written. An hour file arrives as .part and takes its name
-only when its sha256 matches the server's; a log or CSV file is copied as it is (it may grow during the copy, and the next
-pull copies it again). Files keep the server's modification time.
+and that DIR lacks or holds at another size, and each log or CSV file whose size differs. An hour file is complete
+about a minute after its hour (the recorders write once a minute and close an hour at their first write after it),
+so 10 minutes leaves room; a file copied earlier could be half-written. An hour file arrives as .part and takes its
+name only when its sha256 matches the server's; a log or CSV file is copied as it is (it may grow during the copy,
+and the next pull copies it again). Files keep the server's modification time.
 
 Three connections: a listing (path, size), the sha256 of the hour files to copy, then one sftp batch.
 """
 import argparse
-import hashlib
 import os
 import re
 import time
@@ -52,14 +52,6 @@ def pick(remote: dict[str, int], local: dict[str, int], now: datetime,
     return hours, logs
 
 
-def sha256(path: str) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            h.update(block)
-    return h.hexdigest()
-
-
 def main() -> None:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument("host", help="ssh destination (an alias in ~/.ssh/config, user app)")
@@ -93,7 +85,7 @@ def main() -> None:
     bad = []
     for p in hours + logs:
         part = os.path.join(to, p + ".part")
-        if p in want and sha256(part) != want[p]:
+        if p in want and ssh.file_sha256(part) != want[p]:
             bad.append(p)
             os.remove(part)
         else:

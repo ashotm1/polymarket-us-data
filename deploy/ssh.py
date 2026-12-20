@@ -5,6 +5,7 @@ Every call uses keys only (BatchMode: a password or passphrase prompt fails at o
 connect, a dead connection noticed within a minute (ServerAlive), and a new server's host key accepted on first
 contact and checked from then on (accept-new: a changed key stops every later call).
 """
+import hashlib
 import subprocess
 
 OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
@@ -23,3 +24,12 @@ def run(host: str, command: str, stdin: bytes | None = None, capture: bool = Fal
 def sftp(host: str, batch: str, cwd: str) -> None:
     """Run sftp commands (one per line) with cwd as the local folder; raise on the first that fails."""
     subprocess.run(["sftp", *OPTIONS, "-q", "-b", "-", host], input=batch.encode(), cwd=cwd, check=True)
+
+
+def file_sha256(path: str) -> str:
+    """The sha256 of a local file, as sha256sum prints it on the server (to check a copy)."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
