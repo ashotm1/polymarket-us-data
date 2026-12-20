@@ -42,7 +42,7 @@ def test_role_imports_stay_inside(name: str) -> None:
 def test_services_start_modules_of_the_role(name: str) -> None:
     for service in ROLES[name].services:
         with open(os.path.join(SERVICES, service + ".service"), encoding="utf-8") as f:
-            module = re.search(r"^ExecStart=.* -m (\S+)$", f.read(), re.M)
+            module = re.search(r"^ExecStart=\S+ -m (\S+)", f.read(), re.M)
         assert module, f"{service}: no `python -m` in ExecStart"
         parts = module[1].split(".")
         assert parts[0] in ROLES[name].code

@@ -17,7 +17,9 @@ roles: which code, data files and services each kind of server gets.
 ssh: how this package runs a command on a server (keys only, short timeouts).
 provision: prepare a new Ubuntu server once (`provision.sh`, run as root).
 ship: send a role's code and data files and switch to them (`activate.sh` does the server's half).
-pull: copy finished hour files and logs back to the laptop.
+pull: copy finished hour files, logs and the probes' CSV files back to the laptop.
+monitor: the machine's load once a minute (CPU, steal, memory, disk, network, the recorders' own CPU), run on the
+server as a service.
 
 A server is named by an ssh destination, best an alias in ~/.ssh/config (HostName, User app, IdentityFile), so
 addresses and key paths stay out of the repo.

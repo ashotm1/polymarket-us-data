@@ -1,15 +1,15 @@
-"""Copy finished hour files and the recorder logs from a server to the laptop.
+"""Copy finished hour files, the logs and the probes' CSV files from a server to the laptop.
 
     python -m deploy.pull HOST [--to DIR] [--min-age 10] [--dry-run]
 
-From the server's ~/app/data/raw/{ws,scores}/ into DIR, in the same layout. DIR defaults to data/servers/HOST/raw/,
+From the server's ~/app/data/raw/{ws,scores,latency,machine}/ into DIR, in the same layout. DIR defaults to data/servers/HOST/raw/,
 kept apart from the laptop's own recordings while the two are compared (both write files of the same names).
 
 Copied: each hour file (`<date>/<hour>[.n].jsonl.zst`, `.jsonl.gz`) whose hour ended at least --min-age minutes ago
-and that DIR lacks or holds at another size, and each log whose size differs. An hour file is complete about a
+and that DIR lacks or holds at another size, and each log or CSV file whose size differs. An hour file is complete about a
 minute after its hour (the recorders write once a minute and close an hour at their first write after it), so 10
 minutes leaves room; a file copied earlier could be half-written. An hour file arrives as .part and takes its name
-only when its sha256 matches the server's; a log is copied as it is (it may grow during the copy, and the next
+only when its sha256 matches the server's; a log or CSV file is copied as it is (it may grow during the copy, and the next
 pull copies it again). Files keep the server's modification time.
 
 Three connections: a listing (path, size), the sha256 of the hour files to copy, then one sftp batch.
@@ -38,12 +38,12 @@ def hour_end(path: str) -> datetime | None:
 
 def pick(remote: dict[str, int], local: dict[str, int], now: datetime,
          min_age: timedelta) -> tuple[list[str], list[str]]:
-    """(hour files to copy, logs to copy), from the sizes on the server and in DIR."""
+    """(hour files to copy, logs and CSV files to copy), from the sizes on the server and in DIR."""
     hours, logs = [], []
     for path, size in sorted(remote.items()):
         if local.get(path) == size:
             continue
-        if path.endswith(".log"):
+        if path.endswith((".log", ".csv")):
             logs.append(path)
         else:
             end = hour_end(path)
@@ -69,7 +69,8 @@ def main() -> None:
     a = ap.parse_args()
     to = a.to or os.path.join(ROOT, "data", "servers", a.host, "raw")
 
-    listing = ssh.run(a.host, f"cd ~/{REMOTE} && find ws scores -type f \\( -name '*.jsonl.*' -o -name '*.log' \\) "
+    listing = ssh.run(a.host, f"cd ~/{REMOTE} && find ws scores latency machine -type f "
+                              "\\( -name '*.jsonl.*' -o -name '*.log' -o -name '*.csv' \\) "
                               "-printf '%p\\t%s\\n' 2>/dev/null || true", capture=True).decode()
     remote = {p: int(s) for p, s in (line.split("\t") for line in listing.splitlines())}
     local = {p: os.path.getsize(os.path.join(to, p)) for p in remote if os.path.isfile(os.path.join(to, p))}
