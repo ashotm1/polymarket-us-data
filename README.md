@@ -17,6 +17,7 @@ An independent project, not affiliated with or endorsed by Polymarket.
 | `orderbook/` | Reading a recorded book: which hours hold a market, recorder gaps, depth near the best, the cost of walking N contracts |
 | `derive/` | Tables built from the raw data: markets, price history, results, fee schedule, scores, and fills (the tape joined to the websocket trades, with taker side). `derive.daily` is the nightly run |
 | `charts/` | Interactive price charts and book replay pages |
+| `deploy/` | Running the recorders on a rented Linux server: one-time setup, shipping committed code, copying finished hours back |
 
 Recorders and downloads write append-only files to `data/raw/`. Everything in `data/derived/` can be rebuilt from them.
 `data/` is local and not under version control.
@@ -39,6 +40,19 @@ cp .env.example .env          # API keys
 | `python fetch/<script>.py` | One download |
 | `python -m derive.daily` | The nightly build |
 | `python -m charts --source ws` | Charts a recorded market |
+
+## Recorders on a server
+
+For an Ubuntu server reached by an alias in `~/.ssh/config` (`HostName`, `User app`, `IdentityFile`):
+
+```
+python -m deploy.provision HOST [--login ubuntu]   # once: updates, firewall, keys-only SSH, user app, Python
+python -m deploy.ship HOST --role recorders        # the committed code and the scope file; restarts on change
+python -m deploy.pull HOST                         # finished hours into data/servers/HOST/raw/
+```
+
+The recorders run there as systemd user services (`deploy/services/`), restarted after any exit. The websocket
+recorder needs the API key in `~/app/secrets.env` on the server (mode 600). Details: `deploy/__init__.py`.
 
 ## Checks
 
