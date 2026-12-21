@@ -30,8 +30,14 @@ PRIVATE = os.path.join(ROOT, ".private.git")
 
 
 def git(args: list[str], private: bool) -> bytes:
-    pre = ["git", "-c", "core.autocrlf=false"] + (["--git-dir", PRIVATE, "--work-tree", ROOT] if private else [])
+    pre = ["git"] + (["--git-dir", PRIVATE, "--work-tree", ROOT] if private else [])
     return subprocess.run(pre + args, cwd=ROOT, capture_output=True, check=True).stdout
+
+
+def uncommitted(paths: list[str], private: bool) -> list[str]:
+    """`git status` lines of the paths, under the checkout's own line-ending setting: a file on disk with CRLF
+    where the commit has LF (autocrlf=true on Windows) is unchanged, not modified."""
+    return git(["status", "--porcelain", "--", *paths], private).decode().splitlines()
 
 
 def split_by_history(paths: tuple[str, ...]) -> dict[bool, list[str]]:
@@ -48,8 +54,9 @@ def split_by_history(paths: tuple[str, ...]) -> dict[bool, list[str]]:
 
 
 def committed_files(paths: list[str], private: bool) -> dict[str, tuple[bytes, int]]:
-    """{path: (bytes, mode)} of every file under the paths at HEAD."""
-    raw = git(["archive", "--format=tar", "HEAD", "--", *paths], private)
+    """{path: (bytes, mode)} of every file under the paths at HEAD, as stored (LF), whatever the checkout's
+    autocrlf, since they run on Linux."""
+    raw = git(["-c", "core.autocrlf=false", "archive", "--format=tar", "HEAD", "--", *paths], private)
     files = {}
     with tarfile.open(fileobj=io.BytesIO(raw)) as t:
         for m in t.getmembers():
@@ -91,7 +98,7 @@ def build(role_name: str, role: Role) -> tuple[str, bytes]:
     for private, paths in by_history.items():
         if not paths:
             continue
-        dirty = git(["status", "--porcelain", "--", *paths], private).decode().splitlines()
+        dirty = uncommitted(paths, private)
         if dirty:
             raise SystemExit("uncommitted changes in the role's code, commit them first:\n  " + "\n  ".join(dirty))
         code.update(committed_files(paths, private))
