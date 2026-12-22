@@ -12,7 +12,7 @@ Steps, logged to data/derived/logs/daily-<local date>.log:
      side and route), about 15 s a day.
   3. fetch/fetch_market_info.py saves each match winner that finished in the last 3 days, once (~700
      requests, a few minutes), then derive.market_info builds the table; a fee coefficient read there that
-     differs from derive/fees.py's schedule is logged as a WARNING (date the change, add a line). Skipped
+     differs from the exchange's posted one (derive.fees.POSTED) is logged as a WARNING. Skipped
      while an API user runs, like step 4.
   4. Once a week (the newest complete snapshot over 7 days old): fetch/fetch_markets.py downloads the closed-
      market list again (~12 min of API requests, ~180 MB a snapshot), then derive.markets rebuilds
@@ -124,15 +124,14 @@ def run_steps(w, out, api_users=()):
         run(os.path.join("fetch", "fetch_market_info.py"))
         t = market_info.build()
         t = t[t.fee_read_at >= time.time() - 2 * 86400]
-        want = [fees.fee_at(s, r) for s, r in zip(t.sport, t.fee_read_at)]
-        t = t.assign(want=want).dropna(subset=["want", "fee_coefficient_first"])
-        off = t[(t.fee_coefficient_first - t.want).abs() > 1e-6]
+        t = t.dropna(subset=["fee_coefficient_first"])
+        off = t[(t.fee_coefficient_first - fees.POSTED).abs() > 1e-6]
         for sport, g in off.groupby("sport"):
             log(f"WARNING fee change? {sport}: {len(g)} of {(t.sport == sport).sum()} markets read in the last 2 days "
-                f"have θ {sorted(g.fee_coefficient_first.unique())}, the schedule says {g.want.iloc[0]}; date the "
-                f"change and add a line to derive/fees.py")
+                f"have θ {sorted(float(x) for x in g.fee_coefficient_first.unique())}, POSTED in derive/fees.py is "
+                f"{fees.POSTED}; read the exchange's fee page, check own taker fills and update derive/fees.py")
         if not len(off):
-            log(f"fees: {len(t)} markets read in the last 2 days all match derive/fees.py")
+            log(f"fees: {len(t)} markets read in the last 2 days all show the posted θ {fees.POSTED}")
 
     def market_list():
         age = market_list_age_days()
