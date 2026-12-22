@@ -113,3 +113,11 @@ def test_pack_and_write(tmp_path):
     html = open(page, encoding="utf-8").read()
     assert '"id": "e1"' in html and "/*CASES*/" not in html and '"b1"' in html
     assert os.path.exists(os.path.join(tmp_path, "cases", "e1.js"))
+
+
+def test_spans_are_packed_and_listed(tmp_path):
+    case = {"id": "a", "t0": START, "moment": START + 1, "book": [], "fills": [], "score": [], "marks": [], "gaps": [],
+            "spans": [[START, START + 2.5, 0, "calm"], [START + 1, START + 9, 1, ""]]}
+    assert replay.pack(case)["spans"] == [[0, 2500, 0, "calm"], [1000, 9000, 1, ""]]
+    page = open(replay.write(str(tmp_path), "b", [case, {**case, "id": "c", "spans": []}]), encoding="utf-8").read()
+    assert '{"id": "a", "label": "a", "spans": true}' in page and '{"id": "c", "label": "c"}' in page

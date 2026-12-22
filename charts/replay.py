@@ -12,8 +12,9 @@ before the match to its end:
   tape comes a day late, so after the newest business day the table holds, the websocket's trades stand in (about
   two thirds of the volume: no hidden fills there);
 - the recorder's silences (recorder_gaps: down, or the laptop asleep), drawn as gaps;
-- what the caller adds: the score lines, markers (the user's own fills) and orders (one row per order of the user's,
-  which the page alerts on when the playhead reaches it and takes a note on).
+- what the caller adds: the score lines, markers (the user's own fills), orders (one row per order of the user's,
+  which the page alerts on when the playhead reaches it and takes a note on) and spans (stretches of the match the
+  caller found: hidden until asked for, then shaded only up to the playhead, so watching stays blind to what follows).
 
 The page (charts/replay_page.html, written beside the cases) opens at the moment (or a case's `open` time), replays
 the book at any speed, and saves the user's notes in the browser as they type, with an export to CSV. With `lock`
@@ -155,12 +156,14 @@ def pack(case: dict[str, Any]) -> dict[str, Any]:
     ([t, bid px, bid sz, ask px, ask sz], prices already packed), fills ([t, price, qty, taker, on the websocket,
     taker intent]), score ([t, line, step, next server: 1 YES, 0 NO, None]), marks ([t, YES price, qty, kind, role,
     entry]) and gaps; optionally open (unix s: where the page opens, the moment by default) and orders ([t of the
-    first fill, order id, kind, price of the side traded, qty, role, fills, description])."""
+    first fill, order id, kind, price of the side traded, qty, role, fills, description]) and spans ([from, to, level,
+    text]: level 0 tiles the match and is shaded in turn, level 1 is a dashed line where it starts; the text shows
+    under the mouse)."""
     t0 = case["t0"]
 
     def ms(x: float) -> int:
         return int(round((x - t0) * 1000))
-    out = {k: v for k, v in case.items() if k not in ("book", "fills", "score", "marks", "gaps", "orders", "open")}
+    out = {k: v for k, v in case.items() if k not in ("book", "fills", "score", "marks", "gaps", "orders", "open", "spans")}
     out["moment_ms"] = ms(case["moment"])
     out["open_ms"] = ms(case.get("open", case["moment"]))
     out["book"] = [[ms(m[0])] + m[1:] for m in case["book"]]
@@ -169,6 +172,7 @@ def pack(case: dict[str, Any]) -> dict[str, Any]:
     out["marks"] = [[ms(m[0]), px(m[1]), sz(m[2])] + list(m[3:]) for m in case["marks"]]
     out["orders"] = [[ms(o[0]), o[1], o[2], px(o[3]), sz(o[4])] + list(o[5:]) for o in case.get("orders", [])]
     out["gaps"] = [[ms(a), ms(b)] for a, b in case["gaps"]]
+    out["spans"] = [[ms(s[0]), ms(s[1])] + list(s[2:]) for s in case.get("spans", [])]
     ends = [x[0] for k in ("book", "fills", "score") for x in out[k]] + [out["moment_ms"], out["open_ms"]]
     out["end_ms"] = max(ends)
     out["start_ms"] = min(ends)
@@ -192,6 +196,8 @@ def write(out_dir: str, batch: str, cases: list[dict[str, Any]], form: list[dict
             json.dump(p, f, separators=(",", ":"))
             f.write(";\n")
         item = {"id": p["id"], "label": p.get("label", p["id"])}
+        if c.get("spans"):
+            item["spans"] = True
         if c.get("orders"):         # for the CSV export, which runs over every case without loading their files
             item["orders"] = [[o[1], datetime.fromtimestamp(o[0]).strftime("%Y-%m-%d %H:%M:%S"), o[7]]
                               for o in c["orders"]]

@@ -61,6 +61,7 @@
   <span id="toast"></span>
   <button id="viewBtn" title="Full view: book ladder, every trade, real levels (F)">Full view</button>
   <button id="focusBtn" title="Draw from the other player's side">Flip side</button>
+  <button id="spansBtn" title="Shade the stretches this batch came with, up to the playhead (R)" style="display:none">Show regions</button>
 </div>
 <div id="wrap">
   <div id="chartbox"><canvas id="chart"></canvas></div>
@@ -105,6 +106,7 @@
 <div id="orders"></div>
 <div id="notes"></div>
 <div id="notebar">
+  <button id="stampBtn" title="Write the playhead's time into the notes (T)">Stamp time</button>
   <button id="saveBtn">Save notes</button>
   <button id="revealBtn" title="Unlocks after the notes are saved; recorded">Show full match</button>
   <button id="csvBtn">Export CSV</button>
@@ -165,7 +167,7 @@ function buildForm() {
     else html += "<div>" + lab + "<textarea data-key='" + f.key + "'" + (f.rows ? " style='height:" + (f.rows * 18 + 8) + "px'" : "") + "></textarea></div>";
   }
   html += "<div class='muted'>Keys: <kbd>Space</kbd> play, <kbd>Left</kbd>/<kbd>Right</kbd> 10 s (<kbd>Shift</kbd> 30 s), <kbd>S</kbd> back to " +
-    "the start, <kbd>F</kbd> full view, <kbd>+</kbd>/<kbd>-</kbd> speed. Drag to pan, wheel to zoom, double-click to move the playhead. " +
+    "the start, <kbd>F</kbd> full view, <kbd>+</kbd>/<kbd>-</kbd> speed, <kbd>T</kbd> the time into your notes (<kbd>Esc</kbd> back to the replay)" + (CASES.some(c => c.spans) ? ", <kbd>R</kbd> regions" : "") + ". Drag to pan, wheel to zoom, double-click to move the playhead. " +
     "Notes are kept in this browser as you type; Export CSV writes them to a file.</div>";
   $("notes").innerHTML = html;
 }
@@ -219,6 +221,7 @@ function loadCase(id) {
 }
 function init(c) {
   C = c; S.focusYes = c.focus_yes; S.play = false; $("playBtn").textContent = "Play";
+  C.spans = C.spans || []; $("spansBtn").style.display = C.spans.length ? "" : "none";
   C.orders = C.orders || []; if (C.open_ms == null) C.open_ms = C.moment_ms;
   BT = Float64Array.from(c.book, m => m[0]); FT = Float64Array.from(c.fills, f => f[0]);
   ST = Float64Array.from(c.score, s => s[0]); MT = Float64Array.from(c.marks, m => m[0]);
@@ -394,6 +397,16 @@ function draw() {
     if (S.full) { ctx.beginPath(); ctx.moveTo(x, M.t); ctx.lineTo(x, H - M.b); ctx.stroke(); }
     ctx.fillStyle = S.full ? "#7d838d" : "#3f444c"; ctx.fillText(hms(t), x, H - 7);
   }
+  // the caller's stretches, never past the playhead: level 0 shaded in turn, level 1 a dashed line where it starts
+  if (S.spans) {
+    let k = 0;
+    for (const [a, b, level] of C.spans) {
+      const shade = level === 0 && k++ % 2 === 1;
+      if (b < t0 || a > tmax || a > t1) continue;
+      if (shade) { const xa = X(Math.max(a, t0)); ctx.fillStyle = "rgba(255,255,255,0.09)"; ctx.fillRect(xa, M.t, X(Math.min(b, tmax, t1)) - xa, ph); }
+      if (level === 1 && a >= t0) { ctx.strokeStyle = "#f4a261"; ctx.setLineDash([6, 4]); ctx.beginPath(); ctx.moveTo(X(a), M.t); ctx.lineTo(X(a), H - M.b); ctx.stroke(); ctx.setLineDash([]); }
+    }
+  }
   // recorder gaps
   for (const [a, b] of C.gaps) {
     if (b < t0 || a > t1) continue;
@@ -516,6 +529,9 @@ function draw() {
       const t = t0 + (mx - M.l) / pw * S.viewW, p = hi - (my - M.t) / ph * (hi - lo);
       ctx.fillStyle = "#d8dbe0"; ctx.textAlign = "left";
       ctx.fillText(hms(t) + " (" + rel(t) + ")  " + (p / 10).toFixed(1) + "c", Math.min(mx + 8, W - 190), Math.max(my - 8, M.t + 12));
+      // the stretch under the mouse; its numbers cover all of it, so they wait until the playhead has passed its end
+      const sp = S.spans && t <= tmax ? C.spans.find(r => r[2] === 0 && t >= r[0] && t < r[1]) : null;
+      if (sp) (sp[1] <= tmax ? sp[3] : hms(sp[0]) + " still running").split("\n").forEach((line, i) => ctx.fillText(line, M.l + 8, M.t + 32 + 15 * i));
     }
   }
   // legend (full view; the app view names the lines on the right)
@@ -603,6 +619,16 @@ function togglePlay() {
 }
 function speedStep(d) { const sel = $("speedSel"); sel.selectedIndex = clamp(sel.selectedIndex + d, 0, sel.options.length - 1); S.speed = +sel.value; S.dirty = true; }
 function toggleFull() { S.full = !S.full; $("viewBtn").classList.toggle("on", S.full); S.dirty = true; }
+function toggleSpans() { if (!C || !C.spans.length) return; S.spans = !S.spans; $("spansBtn").textContent = S.spans ? "Hide regions" : "Show regions"; $("spansBtn").classList.toggle("on", S.spans); S.dirty = true; }
+let noteBox = null;           // the notes box written in last; the stamp goes there (the first box before that)
+function stamp() {
+  if (!C) return;
+  const box = noteBox || document.querySelector("#notes textarea"); if (!box) return;
+  box.value += (box.value && !box.value.endsWith("\n") ? "\n" : "") + hms(Math.min(S.tp, S.limit)) + " ";
+  box.focus(); scheduleDraft();
+}
+$("spansBtn").onclick = toggleSpans; $("stampBtn").onclick = stamp;
+$("notes").addEventListener("focusin", e => { if (e.target.tagName === "TEXTAREA") noteBox = e.target; });
 $("b30").onclick = () => setTp(S.tp - 30000); $("b10").onclick = () => setTp(S.tp - 10000); $("f10").onclick = () => { audio(); stepTo(S.tp + 10000); };
 $("playBtn").onclick = togglePlay;
 $("stopBtn").onclick = () => { S.play = false; $("playBtn").textContent = "Play"; setTp(C.open_ms); S.viewEnd = S.tp + 0.08 * S.viewW; };
@@ -651,12 +677,15 @@ $("csvBtn").onclick = () => {
   a.download = "replay_notes_" + BATCH + ".csv"; a.click();
 };
 document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && e.target.tagName === "TEXTAREA") { e.target.blur(); return; }     // back to the replay's keys
   if (["TEXTAREA", "INPUT", "SELECT"].includes(e.target.tagName) && e.target.type !== "range" && e.target.type !== "checkbox") return;
   if (e.code === "Space") { e.preventDefault(); togglePlay(); }
   else if (e.key === "ArrowLeft") { e.preventDefault(); setTp(S.tp - (e.shiftKey ? 30000 : 10000)); }
   else if (e.key === "ArrowRight") { e.preventDefault(); audio(); stepTo(S.tp + (e.shiftKey ? 30000 : 10000)); }
   else if (e.key === "s" || e.key === "S") $("stopBtn").click();
   else if (e.key === "f" || e.key === "F") toggleFull();
+  else if (e.key === "r" || e.key === "R") { if (!e.ctrlKey && !e.metaKey) toggleSpans(); }
+  else if (e.key === "t" || e.key === "T") { if (!e.ctrlKey && !e.metaKey) { e.preventDefault(); stamp(); } }
   else if (e.key === "+" || e.key === "=") speedStep(1);
   else if (e.key === "-") speedStep(-1);
 });
