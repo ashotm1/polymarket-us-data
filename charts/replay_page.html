@@ -228,6 +228,7 @@ function init(c) {
   ST = Float64Array.from(c.score, s => s[0]); MT = Float64Array.from(c.marks, m => m[0]);
   const st = saved();
   S.limit = !LOCK || st.revealed_at ? c.end_ms : c.moment_ms;
+  if (!c.book.length && !S.full) toggleFull();          // no book was recorded: only the full view has the tape's fills
   S.tp = C.open_ms; setWindow(+$("winSel").value);
   renderOrders(); fillForm(st); header(); setSeek(); S.dirty = true;
 }
