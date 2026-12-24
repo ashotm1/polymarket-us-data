@@ -9,7 +9,8 @@ Steps, logged to data/derived/logs/daily-<local date>.log:
   1. fetch/fetch_exchange_reports.py --since 20261017: the tape and the daily market report, missing days
      only. They are static files, not the API, so this never shares the API's per-IP rate limit.
   2. derive.fills: the tape's business days not built yet (every fill of the recorded markets with its taker
-     side and route), about 15 s a day.
+     side and route), about 15 s a day. Every websocket fill has its twin on the tape, so a new day where some
+     found none is logged as a WARNING: the websocket table then holds fills twice, or fills the tape lacks.
   3. fetch/fetch_market_info.py saves each match winner that finished in the last 3 days, once (~700
      requests, a few minutes), then derive.market_info builds the table; a fee coefficient read there that
      differs from the exchange's posted one (derive.fees.POSTED) is logged as a WARNING. Skipped
@@ -89,6 +90,15 @@ def step(name, fn):
         return False
 
 
+def unmatched(built, days):
+    """(day, websocket fills, how many found no twin on the tape) for those of days that have any. built: the table
+    fills.build returns, which holds every day built so far."""
+    if not len(built):
+        return []
+    b = built[built.day.isin(days) & (built.ws_matched != built.ws_fills)]
+    return [(r.day, int(r.ws_fills), int(r.ws_fills - r.ws_matched)) for r in b.itertuples()]
+
+
 def open_run():
     """Send stdout and stderr to the day's log file and take the run's lock: (log file, lock), or None when another
     run holds the lock. The caller keeps the lock until it ends."""
@@ -118,6 +128,12 @@ def run_steps(w, out, api_users=()):
 
     def fetch():
         run(os.path.join("fetch", "fetch_exchange_reports.py"), "--since", SINCE)
+
+    def fills_step():
+        days = fills.todo()
+        for day, n, lost in unmatched(fills.build(workers=w), days):
+            log(f"WARNING fills {day}: {lost:,} of {n:,} websocket fills found no twin on the tape; look for trade ids "
+                f"held twice in data/derived/ws/trades (the fills table itself is made from the tape)")
 
     def market_info_step():
         if (who := api_user_running()) is not None:
@@ -151,7 +167,7 @@ def run_steps(w, out, api_users=()):
         updown.build(workers=w)
 
     step("fetch the exchange's report days", fetch)
-    step("fills (taker side and route of each fill)", lambda: fills.build(workers=w))
+    step("fills (taker side and route of each fill)", fills_step)
     step("market info (each finished match winner, once)", market_info_step)
     step("market list (weekly)", market_list)
     step("up/down markets (windows, index, fills)", updown_step)
