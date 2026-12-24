@@ -13,7 +13,7 @@
 
 The target is the index's price of the second before the start (prices row t = start - 1), the final price that of the
 second before the end (t = end - 1): equal to the cent in every window since 2026-11-09 (checked 2026-12-24).
-Windows that never existed: before each kind's first (15m and 1h 2026-09-23, 1d 2026-10-04, 5m 2026-10-22 16:30 UTC) and
+Windows that never existed: before the first of each kind (1h, 15m 2026-09-22 15:00 UTC, 1d 10-04, 5m 10-22 16:30) and
 in some hours the exchange was closed (06:00 to 08:00 New York on five Thursdays, one hour on 11-13 and 11-24). 92 have a
 result without both prices, which the exchange left empty.
 
@@ -21,7 +21,7 @@ Windows and prices come from fetch/fetch_updown.py. The result is the market's o
 daily market report's: the report of a 1d window's last day still shows a mark, not the settlement, and derive/results.py
 therefore takes these markets from here.
 
-Fills: the tape has every fill since the markets began (2026-09-23). The taker side and the routes need the websocket's
+Fills: the tape has every fill since the markets began (2026-09-22). The taker side and the routes need the websocket's
 record, so they are unknown ("" and 0) before it began on 2026-12-24, and in its gaps. The labelling is derive/fills.py's,
 run on a few windows at a time: a day is over 3 million fills, about ten times the matches', and one join over all of
 them would take gigabytes. A business day is built once the recorded books reach past its end, or at once when it ended
@@ -56,7 +56,7 @@ WINDOWS = os.path.join(OUT, "windows.parquet")
 PRICES = os.path.join(OUT, "prices")
 FILLS = os.path.join(OUT, "fills")
 WS = os.path.join(OUT, "ws")
-SINCE = "20260923"           # the first business day of the tape with these markets
+SINCE = "20260922"           # the first business day of the tape with these markets
 CHUNK = 400_000              # fills labelled at once
 WORKERS = 3                  # the default pool size
 WINDOW_COLS = ["slug", "asset", "horizon", "start", "end", "target", "final", "result_yes", "status", "fee_coefficient"]

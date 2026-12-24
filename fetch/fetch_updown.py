@@ -1,7 +1,7 @@
 """Download the Bitcoin up/down markets once they are settled, and the index price they settle on, second by second.
 
     .venv/Scripts/python.exe fetch/fetch_updown.py                      # the last 3 days, what is not held yet
-    .venv/Scripts/python.exe fetch/fetch_updown.py --since 2026-09-23    # everything since the markets began
+    .venv/Scripts/python.exe fetch/fetch_updown.py --since 2026-09-22    # everything since the markets began
 
 Which markets: the windows of polymarket/updown.py, worked out from the clock. A window is asked for once it has been
 over for SETTLE s, and again on the next run until its market is resolved.

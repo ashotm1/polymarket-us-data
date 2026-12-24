@@ -43,7 +43,7 @@ cp .env.example .env          # API keys
 | `python fetch/<script>.py` | One download |
 | `python -m derive.daily` | The nightly build |
 | `python -m charts --source ws` | Charts a recorded market |
-| `python fetch/fetch_updown.py --since 2026-09-23`, then `python -m derive.updown` | Bitcoin up/down: every window, its index and its fills |
+| `python fetch/fetch_updown.py --since 2026-09-22`, then `python -m derive.updown` | Bitcoin up/down: every window, its index and its fills |
 | `python -m charts --sport crypto --league 5m` | Charts one of those windows against the index |
 
 ## Recorders on a server

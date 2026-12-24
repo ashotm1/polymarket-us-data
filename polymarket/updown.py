@@ -12,7 +12,7 @@ A market slug is <prefix>-updown-<horizon>-<start, UTC>z, its event's slug the s
 A market trades only inside its window: of 7.4 million fills on three tape days (2026-10-20, 11-03, 12-23) none came
 before the start or after the end. It is listed about a day ahead.
 
-First on the exchange's tape: 15m and 1h on 2026-09-23, 1d by 10-13, 5m on 2026-10-22. ASSETS holds what the repo
+First windows: 15m and 1h on 2026-09-22, 1d on 10-04, 5m on 10-22. ASSETS holds what the repo
 follows; another coin is one line there (ether's slugs start with cpceth-eth).
 """
 import re
