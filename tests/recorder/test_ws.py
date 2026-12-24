@@ -1,12 +1,15 @@
 """The websocket recorder's two pools: the matches' and the up/down windows'."""
 import asyncio
 import json
+import threading
 import time
+from pathlib import Path
 
 import pytest
 
 from polymarket import updown
 from recorder import ws
+from recorder.storage import zstd_pieces
 
 
 @pytest.fixture
@@ -31,6 +34,58 @@ def test_each_pool_writes_into_its_own_tree(rec):
         assert len(rec.out[name, "book"].lines) == 1 and not rec.out[name, "other"].lines
     assert "aec-atp" in rec.out["matches", "book"].lines[0] and "btc" in rec.out["up/down", "book"].lines[0]
     assert rec.heard == {"aec-atp-a-b-2026-12-24", "cpc-btc-updown-5m-2026-12-24-1045z"}
+
+
+def test_messages_are_read_while_a_slow_save_runs(rec, monkeypatch):
+    """Nothing is lost or late: what arrives during a save stays for the next one, in order."""
+    class Conn:
+        id = 1
+    real, slow = ws.HourlyZstd.write, threading.Event()
+
+    def write(self, lines, now=None):
+        slow.wait(5)
+        real(self, lines, now)
+    monkeypatch.setattr(ws.HourlyZstd, "write", write)
+
+    def message(n):
+        rec.on_message("matches", Conn(), json.dumps({"subscriptionType": "SUBSCRIPTION_TYPE_TRADE", "n": n}), 1000.0 + n)
+
+    async def go():
+        message(0)
+        saving = asyncio.create_task(rec.save())
+        for n in range(1, 4):
+            await asyncio.sleep(0.01)
+            message(n)
+        assert not saving.done() and len(rec.out["matches", "trades"].lines) == 3      # read while it was writing
+        slow.set()
+        await saving
+        message(4)
+        rec.finish()
+    asyncio.run(go())
+    (path,) = (Path(ws.OUT) / "trades").rglob("*.zst")
+    text = b"".join(piece for piece, _ in zstd_pieces(str(path)))
+    assert [json.loads(line)["msg"]["n"] for line in text.splitlines()] == [0, 1, 2, 3, 4]
+    assert [end for _, end in zstd_pieces(str(path))][-1] == "ok"
+
+
+def test_stopping_waits_for_the_save_in_progress(rec, monkeypatch):
+    real = ws.HourlyZstd.write
+
+    def write(self, lines, now=None):
+        time.sleep(0.05)
+        real(self, lines, now)
+    monkeypatch.setattr(ws.HourlyZstd, "write", write)
+
+    async def go():
+        rec.out["matches", "book"].add("a\n")
+        saving = asyncio.create_task(rec.save())
+        await asyncio.sleep(0.01)
+        rec.out["matches", "book"].add("b\n")
+        saving.cancel()
+        rec.finish()
+    asyncio.run(go())
+    (path,) = (Path(ws.OUT) / "book").rglob("*.zst")       # one file, not a second part
+    assert b"".join(piece for piece, _ in zstd_pieces(str(path))) == b"a\nb\n"
 
 
 def test_a_silent_pool_is_reopened_though_the_other_one_talks(rec, monkeypatch):

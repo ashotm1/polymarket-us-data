@@ -67,11 +67,18 @@ class HourlyZstd:
     def add(self, line: str) -> None:
         self.lines.append(line)
 
-    def flush(self, now: datetime | None = None) -> None:
-        if not self.lines:
+    def take(self) -> list[str]:
+        """The lines not written yet, which the caller now has to write. Call it on the thread that adds: a swap made
+        on another one can lose a line being added at that moment."""
+        lines, self.lines = self.lines, []
+        return lines
+
+    def write(self, lines: list[str], now: datetime | None = None) -> None:
+        """Compress and append these lines. It touches nothing `add` does, so it can run on another thread meanwhile
+        (compressing lets the other threads run); one write at a time, in the order the lines were taken."""
+        if not lines:
             return
-        data = "".join(self.lines).encode("utf-8")
-        self.lines = []
+        data = "".join(lines).encode("utf-8")
         now = now or datetime.now(timezone.utc)
         hour = f"{now:%Y-%m-%d %H}"
         if self.comp is None or self.path is None or hour != self.hour:
@@ -84,6 +91,9 @@ class HourlyZstd:
         with open(self.path, "ab") as f:
             f.write(out)
         self.bytes += len(data)
+
+    def flush(self, now: datetime | None = None) -> None:
+        self.write(self.take(), now)
 
     def close(self) -> None:
         """Finish the open file's frame (its end mark and checksum); the next flush opens a new file."""

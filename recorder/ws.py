@@ -39,7 +39,9 @@ clock, from BEFORE s before each window starts to AFTER s after it ends.
   decompressing books (~95% of the bytes). Files written before 2026-10-17
   20:00 EDT mix all channels in data/raw/ws/<UTC date>/<UTC hour>.jsonl.*.
   Buffered and compressed once a minute into the hour file's zstd frame as
-  whole blocks (storage.py HourlyZstd), so a crash loses at most a minute and
+  whole blocks (storage.py HourlyZstd), on a thread of its own: a save takes
+  0.1-0.8 s, but took 5-20 s on 2026-12-24 while the laptop was short of memory,
+  and then nothing was read meanwhile. A crash loses at most a minute and
   what was written stays readable; a restart starts the hour's next part
   (<hour>.1.jsonl.zst). Files go by write time, so an hour's file can start
   with up to a minute of the previous hour; every line keeps its own times.
@@ -75,7 +77,9 @@ import json
 import os
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import datetime, timezone
 
 from polymarket import GATEWAY, updown
 from polymarket.isotime import iso_time
@@ -155,6 +159,7 @@ class Recorder:
         # trades and other are small, so they skip its 128 MB of memory
         self.out = {(name, c): HourlyZstd(os.path.join(folder, c), LONG if c == "book" else PLAIN)
                     for name, folder in (("matches", OUT), ("up/down", UPDOWN_OUT)) for c in ("book", "trades", "other")}
+        self.writer = ThreadPoolExecutor(1, thread_name_prefix="save")      # one, so saves stay in order
         self.kinds = set()
         self.count = {}
         self.leagues = load_leagues()
@@ -167,9 +172,25 @@ class Recorder:
                           on_subscribed=self.on_subscribed, on_lost=self.on_lost,
                           on_error=lambda e, backoff: self.on_error(name, e, backoff))
 
-    def flush(self):
+    async def save(self):
+        """Write what has arrived since the last save, on a thread of its own, so messages keep being read (and get
+        their true arrival time) however long the disk and the processor take."""
+        now = datetime.now(timezone.utc)
+        batches = [(f, f.take()) for f in self.out.values()]
+
+        def write():
+            for f, lines in batches:
+                f.write(lines, now)
+
+        await asyncio.get_running_loop().run_in_executor(self.writer, write)
+
+    def finish(self):
+        """The last save: wait for one still being written, write the rest and finish each file's frame (a restart
+        starts the next part)."""
+        self.writer.shutdown(wait=True)
         for f in self.out.values():
             f.flush()
+            f.close()
 
     def on_message(self, name, c, raw, now):
         self.last_msg[name] = now
@@ -236,7 +257,7 @@ class Recorder:
     async def status(self):
         while True:
             await asyncio.sleep(FLUSH)
-            self.flush()
+            await self.save()
             now = time.time()
             subscribed, parts = set(), []
             for name, pool in self.pools.items():
@@ -276,9 +297,7 @@ class Recorder:
                 await self.pool.sync()
             await asyncio.gather(self.refresher(), self.clock(), self.status(), *(p.run() for p in self.pools.values()))
         finally:
-            self.flush()
-            for f in self.out.values():
-                f.close()           # finish each file's frame; a restart starts the next part
+            self.finish()
 
 
 def main():
