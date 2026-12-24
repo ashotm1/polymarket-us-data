@@ -8,6 +8,7 @@ measured from the account's own taker fills (fee / Σ p(1 − p)·q per order):
   tennis        0.0695 until 2026-11-06 08:00 UTC, 0.095 from 2026-11-07 06:00 UTC
   table tennis  0.0695 until 2026-10-04, 0.10 from 2026-10-08, 0.095 from 2026-11-07 06:00 UTC
   esports       as tennis (no fills of our own then; the API showed esports at the tennis value both times)
+  crypto        as tennis (Bitcoin up/down, own taker orders from 2026-10-16 to 12-21)
   every sport   0.0695 from 2026-11-22 06:00 UTC (the last fill at 0.095: 2026-11-21 06:00)
 
 Since 2026-11-21 the exchange sets θ per account, not per market (docs.polymarket.us/fees): 0.11 falling to 0.0695 with
@@ -41,6 +42,9 @@ SCHEDULE = [
     ("esports", None, "2026-11-06 08:00", 0.0695),
     ("esports", "2026-11-07 06:00", "2026-11-21 06:01", 0.095),
     ("esports", "2026-11-22 06:00", None, 0.0695),
+    ("crypto", None, "2026-11-06 08:00", 0.0695),
+    ("crypto", "2026-11-07 06:00", "2026-11-21 06:01", 0.095),
+    ("crypto", "2026-11-22 06:00", None, 0.0695),
 ]
 # (from, until, share of the taker fee paid back): 00:01 on 11-21 to the end of 12-31, New York time
 REBATES = [("2026-11-21 05:01", "2027-01-01 05:00", 0.70)]

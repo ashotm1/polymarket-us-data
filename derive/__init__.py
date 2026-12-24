@@ -6,7 +6,9 @@ the tables, never the raw files.
 markets:        the market list pages -> markets.csv (one row per market) and per-league stats.
 price_history:  the minute price history files -> one Parquet table per sport and month.
 own_trades:     the account's activity dump -> trades.csv and a market lookup.
-results:        settlements per market, from markets.csv and the exchange's daily market report.
+updown:         the Bitcoin up/down markets: one row per window (target, final price, result), the index second by
+                second, and every fill; in data/updown/derived.
+results:        settlements per market, from markets.csv, the exchange's daily market report and the up/down windows.
 fees:           the taker fee coefficient charged by sport and date (fee_at), from the account's own fills.
 market_info:    each finished match winner's market as saved within a day of its close (fees, teams, status).
 fills:          the tape, the ws trades and the ws book -> every fill of the recorded markets per business day,
@@ -17,7 +19,7 @@ score_lines:    the raw score files -> the score feed's lines of the tracked spo
 tennis_scores:  the score feed's tennis lines -> one row per score change (parsed sets, games, points).
 table_tennis_scores: the same for table tennis.
 daily:          the evening run: fetch the new report days and market info (and weekly the market list), build
-                the new fills days, then rebuild results and book_levels.
+                the new fills days and the up/down tables, then rebuild results and book_levels.
 """
 import ctypes
 import json

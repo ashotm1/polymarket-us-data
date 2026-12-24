@@ -18,8 +18,10 @@ Steps, logged to data/derived/logs/daily-<local date>.log:
      market list again (~12 min of API requests, ~180 MB a snapshot), then derive.markets rebuilds
      markets.csv. Skipped while an API user runs (a program whose command line matches an --api-user pattern),
      since the download shares its per-IP rate limit; it is tried again the next evening. derive.markets reads every snapshot, so its build slows as they accumulate.
-  5. derive.results: settlements from markets.csv and the reports (with its checks).
-  6. derive.book_levels build: the level columns of each new book hour, stored once (orderbook.cache), so a
+  5. fetch/fetch_updown.py and derive.updown: the Bitcoin up/down windows settled since, their index's seconds (about
+     30 requests a day, so an API user does not stop it) and the day's fills of these markets.
+  6. derive.results: settlements from markets.csv, the reports and the up/down windows (with its checks).
+  7. derive.book_levels build: the level columns of each new book hour, stored once (orderbook.cache), so a
      reader of many markets' books takes them rather than computing them from the depth lists (about a minute a
      night).
 A step that fails is logged and the next one still runs. Every step runs on WORKERS (3) processes; the free
@@ -36,7 +38,7 @@ import sys
 import time
 import traceback
 
-from derive import book_levels, data, fees, fills, market_info, memory, results
+from derive import book_levels, data, fees, fills, market_info, memory, results, updown
 from runtime import ROOT
 from runtime.process import single_instance
 
@@ -102,7 +104,7 @@ def open_run():
 
 
 def run_steps(w, out, api_users=()):
-    """Steps 1-6 on w workers, their subprocesses writing to the log file out. api_users: command-line patterns
+    """Steps 1-7 on w workers, their subprocesses writing to the log file out. api_users: command-line patterns
     of programs that share the API's per-IP rate limit; steps 3 and 4 are skipped while one of them runs."""
 
     def api_user_running():
@@ -144,10 +146,15 @@ def run_steps(w, out, api_users=()):
         run(os.path.join("fetch", "fetch_markets.py"))
         run("-m", "derive.markets")
 
+    def updown_step():
+        run(os.path.join("fetch", "fetch_updown.py"))
+        updown.build(workers=w)
+
     step("fetch the exchange's report days", fetch)
     step("fills (taker side and route of each fill)", lambda: fills.build(workers=w))
     step("market info (each finished match winner, once)", market_info_step)
     step("market list (weekly)", market_list)
+    step("up/down markets (windows, index, fills)", updown_step)
     step("results", lambda: results.build(workers=w))
     step("book_levels (the level columns of each book hour)", lambda: book_levels.build(workers=w))
 

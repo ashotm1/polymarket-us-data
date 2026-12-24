@@ -11,7 +11,12 @@ Sources:
                              market. A market's Settlement Price on a report dated on or after its maturity
                              date is its settlement; before maturity the column holds marks (0.01, 0.99),
                              not settlements, so those rows are skipped. The last such report counts.
-Where both have a market the report is kept: it is the exchange's own record, and it covers days the market
+  data/updown/derived/windows.parquet   the Bitcoin up/down markets' own settlements (derive/updown.py), which
+                             replace the report's: these markets mature at 17:00 New York time at the latest, the
+                             report's own hour, and the last report of a 1d window (and of a day's last 5m, 15m and 1h
+                             windows) shows a mark, not the settlement: none of 67 1d results from it was 0 or 1
+                             (2026-12-24).
+Where both of the first two have a market the report is kept: it is the exchange's own record, and it covers days the market
 list has not been downloaded for. Combos (crossd-, parlays: 91% of the report's settled markets) are left
 out; the raw reports keep them.
 
@@ -19,8 +24,8 @@ Agreement where both sources have a clean result (build of 2026-11-15): match wi
 8,261, 3-way match markets (atc-) 99.64%, props (asc-, astatc-) about 98.3%.
 
 Values: 1 YES won, 0 NO won, 0.5 cancelled, another fraction a settlement at the last fair price. `clean`
-marks 0 and 1. Output data/derived/results.parquet: slug, result_yes, clean, source ("report" or
-"markets"), report_date (the business date of the report it came from).
+marks 0 and 1. Output data/derived/results.parquet: slug, result_yes, clean, source ("report",
+"markets" or "updown"), report_date (the business date of the report it came from).
 
 Checks printed: agreement with markets.csv where both have a clean result, and for tennis match winners
 with the score feed's final score (who won more sets).
@@ -35,6 +40,8 @@ import pandas as pd
 
 from derive import data, write_parquet
 from derive.tennis_scores import build_scores
+from derive.updown import WINDOWS
+from polymarket.updown import PREFIXES
 
 REPORTS = data("raw", "daily_market_report")
 MARKETS = data("derived", "markets.csv")
@@ -79,6 +86,15 @@ def feed_check(r, workers):
     return len(fe), float(np.mean(fe.result_yes == fe.feed_yes)) if len(fe) else np.nan
 
 
+def with_windows(out, path=WINDOWS):
+    """The up/down markets' rows replaced by their own settlements, once those are built."""
+    if not os.path.exists(path):
+        return out
+    w = pd.read_parquet(path, columns=["slug", "result_yes"]).dropna(subset=["result_yes"])
+    return pd.concat([out[~out.slug.str.startswith(PREFIXES)], w.assign(source="updown", report_date=None)],
+                     ignore_index=True)
+
+
 def build(workers=WORKERS, check=True):
     t0 = time.time()
     r, d0, d1, n = from_reports(workers)
@@ -90,6 +106,7 @@ def build(workers=WORKERS, check=True):
         f"{np.mean(both.result_yes == both.result_yes_list):.2%}")
     out = pd.concat([r.assign(source="report"),
                      m[~m.slug.isin(r.slug)].assign(source="markets", report_date=None)], ignore_index=True)
+    out = with_windows(out)
     out["clean"] = out.result_yes.isin([0.0, 1.0])
     out = out[["slug", "result_yes", "clean", "source", "report_date"]]
     if check:

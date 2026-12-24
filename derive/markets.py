@@ -43,6 +43,7 @@ SPORT = {
     "table tennis": {"wtt", "ttelite", "ttcup", "ttstar", "ttchallenger", "czechligapro"},
     "esports": {"cs2", "csgo", "lol", "dota2", "valorant", "val", "r6", "ow", "cod", "rl"},
     "soccer": {"epl", "ucl", "uel", "uefa", "mls", "lal", "sea", "bun", "fl1", "fra2", "spl"},
+    "crypto": {"btc"},
 }
 LEAGUE_SPORT = {k: s for s, ks in SPORT.items() for k in ks}
 
