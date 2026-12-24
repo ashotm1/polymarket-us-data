@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record the live websocket stream for every in-scope match, as sent.
+"""Record the live websocket stream for every in-scope match and the Bitcoin up/down markets, as sent.
 
     .venv/Scripts/python.exe -m recorder.ws
 
@@ -7,7 +7,9 @@ Scope: every market (all bet types, not just match winners) on tennis, table
 tennis, esports and efootball (the app's eSoccer) matches, from 30 minutes
 before the scheduled start until it closes. Sport comes from the league in the
 slug (<type>-<league>-...), looked up in data/derived/league_stats.csv, or, for
-leagues too new to be in it, from sportsMarketType naming the sport.
+leagues too new to be in it, from sportsMarketType naming the sport. And the
+up/down windows of polymarket/updown.py (Bitcoin 5m, 15m, 1h, 1d), around the
+clock, from BEFORE s before each window starts to AFTER s after it ends.
 
 - Every 10 minutes the open market list is paged through to find matches that
   are live or about to start. The list ignores filters and ordering, so the
@@ -22,6 +24,14 @@ leagues too new to be in it, from sportsMarketType naming the sport.
   refuses the 11th subscription (found 2026-10-17; not in the docs). Here a
   connection is closed once every market on it has closed; nothing is
   unsubscribed before that.
+- The up/down windows have a pool of their own (their slugs follow the clock, so
+  no list is read), which unsubscribes a window once it is over: a new 5m window
+  comes every 5 minutes, and a connection kept until its last market closes
+  would collect finished ones. Its messages go to a tree of their own with the
+  same layout, data/updown/raw/ws/<channel>/...: four markets that never stop
+  weigh as much as all the matches together, and apart from them the matches'
+  hour files, and the silences read from them, stay what they were. The books
+  run near the feed's ceiling of about 10 messages a second per market.
 - Output: data/raw/ws/<channel>/<UTC date>/<UTC hour>.jsonl.zst, with channel
   book (MARKET_DATA), trades (TRADE) or other (errors and anything else), one
   line per message: {"recv": <arrival, unix s>, "msg": <the server's message,
@@ -48,8 +58,9 @@ leagues too new to be in it, from sportsMarketType naming the sport.
 - A dropped connection's markets are resubscribed on a fresh connection;
   failed subscriptions are retried with backoff (5 s doubling, capped at 1
   minute; the drops seen so far were the laptop's network, not the server).
-  If nothing arrives on any connection for two minutes, all of them are
-  reopened.
+  If nothing arrives on any connection of a pool for two minutes, all of that
+  pool's are reopened. Each pool's silence is counted apart: the up/down books
+  never stop, so together they would hide that the matches' had.
 - The subscribed list is saved to subscribed.json, so a restart subscribes
   straight away instead of waiting for the first market-list pass.
 - If the recorder crashes it logs ERROR and STOP and starts again 30 s later.
@@ -64,8 +75,9 @@ import json
 import os
 import time
 import urllib.request
+from dataclasses import replace
 
-from polymarket import GATEWAY
+from polymarket import GATEWAY, updown
 from polymarket.isotime import iso_time
 from polymarket.wspool import MarketPool, Settings
 from runtime import ROOT
@@ -77,17 +89,21 @@ from .storage import LONG, PLAIN, HourlyZstd
 OUT =os.path.join(ROOT, "data", "raw", "ws")
 LOGS = os.path.join(OUT, "logs")
 STATE = os.path.join(OUT, "subscribed.json")
+UPDOWN_OUT = os.path.join(ROOT, "data", "updown", "raw", "ws")
 CHANNELS = {"SUBSCRIPTION_TYPE_MARKET_DATA": "book", "SUBSCRIPTION_TYPE_TRADE": "trades"}
 ROUTINE = ("STATUS", "REFRESH")   # everything else also goes to problems.log
 SPORTS = ("tennis", "table tennis", "esports", "efootball")
 LEAD = 30 * 60       # subscribe this long before the scheduled start
 REFRESH = 600         # seconds between market-list refreshes
 FLUSH = 60            # seconds between writes (and STATUS lines)
-SILENT = 120          # reopen everything if nothing arrives for this long
+SILENT = 120          # reopen a pool's connections if nothing arrives on them for this long
+BEFORE, AFTER = 60, 120   # an up/down window is subscribed from this long before its start to this long after its end
+CLOCK = 5             # seconds between looks at the clock for the up/down windows
 # the library's connection defaults (pings every 20 s, 1 MiB messages) but 30 s to open; batches stay
 # subscribed until their connection closes
 SETTINGS = Settings(ws={"open_timeout": 30, "ping_interval": 20, "ping_timeout": 20, "max_size": 2 ** 20},
                     backoff=5, max_backoff=60, unsubscribe=False)
+UPDOWN_SETTINGS = replace(SETTINGS, unsubscribe=True)
 
 log = LogFile(LOGS, "record", ROUTINE).write
 
@@ -131,26 +147,32 @@ def find_markets(leagues):
 
 class Recorder:
     def __init__(self):
-        self.pool = MarketPool(self.on_message, SETTINGS, on_subscribed=self.on_subscribed,
-                               on_lost=self.on_lost, on_error=self.on_error)
+        self.last_msg = {"matches": time.time(), "up/down": time.time()}     # pool name -> its last arrival
+        self.pool = self.new_pool("matches", SETTINGS)
+        self.updown = self.new_pool("up/down", UPDOWN_SETTINGS)
+        self.pools = {"matches": self.pool, "up/down": self.updown}
         # books need the long window (each message nearly repeats its market's last one, often far back);
         # trades and other are small, so they skip its 128 MB of memory
-        self.out = {c: HourlyZstd(os.path.join(OUT, c), LONG if c == "book" else PLAIN)
-                    for c in ("book", "trades", "other")}
+        self.out = {(name, c): HourlyZstd(os.path.join(folder, c), LONG if c == "book" else PLAIN)
+                    for name, folder in (("matches", OUT), ("up/down", UPDOWN_OUT)) for c in ("book", "trades", "other")}
         self.kinds = set()
         self.count = {}
-        self.last_msg = time.time()
         self.leagues = load_leagues()
         self.heard = set()        # markets that have sent at least one message
         self.since = {}           # slug -> when it was subscribed
         self.flagged = set()      # silent markets already reported
 
+    def new_pool(self, name, settings):
+        return MarketPool(lambda c, raw, now: self.on_message(name, c, raw, now), settings,
+                          on_subscribed=self.on_subscribed, on_lost=self.on_lost,
+                          on_error=lambda e, backoff: self.on_error(name, e, backoff))
+
     def flush(self):
         for f in self.out.values():
             f.flush()
 
-    def on_message(self, c, raw, now):
-        self.last_msg = now
+    def on_message(self, name, c, raw, now):
+        self.last_msg[name] = now
         try:
             m = json.loads(raw)
         except ValueError:
@@ -163,7 +185,7 @@ class Recorder:
             for v in m.values():
                 if isinstance(v, dict) and "marketSlug" in v:
                     self.heard.add(v["marketSlug"])
-        self.out[CHANNELS.get(kind, "other")].add(f'{{"recv":{now:.3f},"msg":{raw}}}\n')
+        self.out[name, CHANNELS.get(kind, "other")].add(f'{{"recv":{now:.3f},"msg":{raw}}}\n')
         self.count[kind] = self.count.get(kind, 0) + 1
         if kind not in self.kinds:
             self.kinds.add(kind)
@@ -178,9 +200,9 @@ class Recorder:
     def on_lost(self, c, reason):
         log("RECONNECT", f"conn {c.id} {reason}, resubscribing its {len(c.markets)} markets")
 
-    def on_error(self, e, backoff):
-        log("RECONNECT", f"could not subscribe ({type(e).__name__}: {str(e)[:150]}), "
-                         f"{len(self.pool.missing())} markets waiting, retry in {backoff:.0f}s")
+    def on_error(self, name, e, backoff):
+        log("RECONNECT", f"{name}: could not subscribe ({type(e).__name__}: {str(e)[:150]}), "
+                         f"{len(self.pools[name].missing())} markets waiting, retry in {backoff:.0f}s")
 
     def save_state(self):
         with open(STATE, "w") as f:
@@ -204,18 +226,27 @@ class Recorder:
                            f"{len(self.pool.conns)} connections")
             await asyncio.sleep(max(0, REFRESH - (time.time() - t0)))
 
+    async def clock(self):
+        """Keep the up/down pool on the windows of now."""
+        while True:
+            now = time.time()
+            self.updown.watch({w.slug for w in updown.between(now - AFTER, now + BEFORE)})
+            await asyncio.sleep(CLOCK)
+
     async def status(self):
         while True:
             await asyncio.sleep(FLUSH)
             self.flush()
             now = time.time()
-            quiet = now - self.last_msg
-            subscribed, waiting = self.pool.subscribed(), self.pool.missing()
-            log("STATUS", f"{len(subscribed)} markets on {len(self.pool.conns)} connections"
-                          f"{f', {len(waiting)} waiting' if waiting else ''}, "
-                          f"{len(subscribed & self.heard)} have sent data, last minute {self.count}, "
-                          f"{sum(f.bytes for f in self.out.values()) / 1e6:.1f} MB raw written, "
-                          f"last message {quiet:.0f}s ago")
+            subscribed, parts = set(), []
+            for name, pool in self.pools.items():
+                have, waiting = pool.subscribed(), pool.missing()
+                subscribed |= have
+                parts.append(f"{name}: {len(have)} markets on {len(pool.conns)} connections"
+                             f"{f', {len(waiting)} waiting' if waiting else ''}, {len(have & self.heard)} have sent "
+                             f"data, last message {now - self.last_msg[name]:.0f}s ago")
+            log("STATUS", f"{'; '.join(parts)}; last minute {self.count}, "
+                          f"{sum(f.bytes for f in self.out.values()) / 1e6:.1f} MB raw written")
             # every subscription answers with an opening snapshot within seconds, so silence
             # after two minutes means the server ignored it (as with the subscription cap)
             silent = sorted(s for s in subscribed - self.heard - self.flagged if now - self.since.get(s, now) > 120)
@@ -223,10 +254,12 @@ class Recorder:
             if silent:
                 log("NODATA", f"{len(silent)} markets subscribed over 2 min ago have sent nothing, e.g. {silent[:3]}")
             self.count = {}
-            if self.pool.conns and quiet > SILENT:
-                log("STALL", f"no message for {quiet:.0f}s, reopening {len(self.pool.conns)} connections")
-                await self.pool.reopen()      # each reader sees the close and the pool resubscribes its markets
-                self.last_msg = time.time()
+            for name, pool in self.pools.items():
+                quiet = now - self.last_msg[name]
+                if pool.conns and quiet > SILENT:
+                    log("STALL", f"{name}: no message for {quiet:.0f}s, reopening {len(pool.conns)} connections")
+                    await pool.reopen()       # each reader sees the close and the pool resubscribes its markets
+                    self.last_msg[name] = time.time()
 
     async def run(self):
         try:
@@ -241,7 +274,7 @@ class Recorder:
                                  f"{time.time() - s['saved']:.0f}s ago")
             if self.pool.wanted:
                 await self.pool.sync()
-            await asyncio.gather(self.refresher(), self.status(), self.pool.run())
+            await asyncio.gather(self.refresher(), self.clock(), self.status(), *(p.run() for p in self.pools.values()))
         finally:
             self.flush()
             for f in self.out.values():

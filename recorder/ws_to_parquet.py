@@ -16,7 +16,8 @@ problems.log there.
 
 The recorder (ws.py) keeps the server's messages untouched in
 data/raw/ws/; that stays the original. This builds two tables per UTC hour in
-data/derived/ws/ (gitignored there, rebuildable in minutes):
+data/derived/ws/ (gitignored there, rebuildable in minutes), and the same for the
+up/down markets' own tree, data/updown/raw/ws/ into data/updown/derived/ws/:
 
   trades/<date>/<hour>.parquet   one row per fill
   book/<date>/<hour>.parquet     one row per book update, full depth as lists
@@ -93,6 +94,8 @@ from .storage import PART, gzip_members, part_of, zstd_pieces
 
 RAW = os.path.join(ROOT, "data", "raw", "ws")
 OUT = os.path.join(ROOT, "data", "derived", "ws")
+UPDOWN = (os.path.join(ROOT, "data", "updown", "raw", "ws"), os.path.join(ROOT, "data", "updown", "derived", "ws"))
+TREES = ((RAW, OUT), UPDOWN)       # (raw folder, tables' folder): the matches', the up/down markets' (recorder/ws.py)
 LOGS = os.path.join(OUT, "logs")
 EVERY, AFTER = 3600, 5 * 60   # --watch: build once an hour, this long after the UTC hour turns
 BATCH = 10_000      # rows per write on the per-line path; full-depth lists make rows heavy, and RAM is tight
@@ -490,6 +493,16 @@ def next_run(now):
     return (now - AFTER) // EVERY * EVERY + EVERY + AFTER
 
 
+def finished(rebuild=False):
+    """(hour, the folder its tables go to) of every finished hour to build, over TREES."""
+    return [(h, out) for raw, out in TREES for h in hours(rebuild, raw, out)]
+
+
+def build_job(job):
+    hour, out = job
+    return ("up/down " if out == UPDOWN[1] else "") + build(hour, out)
+
+
 def watch():
     """Build every finished hour not yet built, then again each hour, until stopped."""
     log = LogFile(LOGS, "build", ("BUILT",)).write
@@ -503,14 +516,14 @@ def watch():
     def run():
         log("START", f"pid {os.getpid()}, building into {OUT} every hour")
         while True:
-            for h in hours(rebuild=False):
-                if (h[0], h[1]) in failed:
+            for h, out in finished():
+                if (out, h[0], h[1]) in failed:
                     continue
                 try:
-                    log("BUILT", build(h))
+                    log("BUILT", build_job((h, out)))
                 except Exception as e:
-                    failed.add((h[0], h[1]))
-                    log("ERROR", f"{h[0]} {h[1]}: {type(e).__name__}: {str(e)[:300]}; skipped until restart")
+                    failed.add((out, h[0], h[1]))
+                    log("ERROR", f"{h[0]} {h[1]} into {out}: {type(e).__name__}: {str(e)[:300]}; skipped until restart")
             pa.default_memory_pool().release_unused()
             nxt = next_run(time.time())
             while time.time() < nxt:       # short sleeps, so a laptop sleep or a clock jump is caught up on
@@ -535,11 +548,11 @@ def main():
             sys.exit("the Parquet builder is running (build.lock): stop it first")
         resort()
         return
-    todo = hours(args.rebuild)
-    print(f"{len(todo)} hours to build into {OUT}", flush=True)
+    todo = finished(args.rebuild)
+    print(f"{len(todo)} hours to build into {' and '.join(out for _, out in TREES)}", flush=True)
     t0 = time.time()
     with Pool(WORKERS) as pool:
-        for line in pool.imap_unordered(build, todo):
+        for line in pool.imap_unordered(build_job, todo):
             print(line, flush=True)
     print(f"done in {time.time() - t0:.0f}s")
 

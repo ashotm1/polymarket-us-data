@@ -36,6 +36,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from charts.pick import DATA, WS_FROM, Market
+from orderbook import tree
 
 type Gap = tuple[float, float, str]   # (from, to) unix seconds, label
 GAP_S = 60.0                          # s no file covers before it is drawn as a gap
@@ -100,25 +101,8 @@ def minute(m: Market, data: str = DATA) -> Book:
 
 def book_spans(data: str, t0: float, t1: float) -> list[tuple[str, float, float]]:
     """The ws book files holding arrivals from t0 to t1, with the first and last arrival (`recv`) each holds, from
-    the Parquet statistics (no data read). Only files in date folders from a day before t0 to a day after t1
-    are looked at (a stalled flush puts hours into a later file)."""
-    lo_d = datetime.fromtimestamp(t0 - 86400, timezone.utc).strftime("%Y-%m-%d")
-    hi_d = datetime.fromtimestamp(t1 + 86400, timezone.utc).strftime("%Y-%m-%d")
-    out = []
-    for path in sorted(glob.glob(os.path.join(data, "derived", "ws", "book", "*", "*.parquet"))):
-        if not lo_d <= os.path.basename(os.path.dirname(path)) <= hi_d:
-            continue
-        md = pq.ParquetFile(path).metadata
-        i = md.schema.to_arrow_schema().get_field_index("recv")
-        if i < 0:
-            continue
-        st = [md.row_group(g).column(i).statistics for g in range(md.num_row_groups)]
-        st = [x for x in st if x is not None and x.has_min_max]
-        if st:
-            lo, hi = float(min(x.min for x in st)), float(max(x.max for x in st))
-            if hi >= t0 and lo <= t1:
-                out.append((path, lo, hi))
-    return out
+    the Parquet statistics (orderbook.tree.spans)."""
+    return tree.spans(os.path.join(data, "derived", "ws", "book"), t0, t1)
 
 
 def uncovered(spans: list[tuple[float, float]], t0: float, t1: float) -> list[Gap]:
