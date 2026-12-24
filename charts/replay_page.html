@@ -131,7 +131,7 @@ const FORM = /*FORM*/null || [
 const REAL = 1000;                 // a real level: at least 10 contracts (sizes are in hundredths)
 const $ = id => document.getElementById(id);
 const chart = $("chart"), ladder = $("ladder");
-let C = null, BT = null, FT = null, ST = null, MT = null;
+let C = null, BT = null, FT = null, ST = null, MT = null, XT = null;
 const S = { tp: 0, limit: 0, play: false, speed: 1, viewW: 600000, viewEnd: 0, follow: true, full: false,
             focusYes: true, last: 0, dirty: true, mouse: null, drag: null };
 
@@ -224,6 +224,7 @@ function init(c) {
   C.spans = C.spans || []; $("spansBtn").style.display = C.spans.length ? "" : "none";
   C.orders = C.orders || []; if (C.open_ms == null) C.open_ms = C.moment_ms;
   BT = Float64Array.from(c.book, m => m[0]); FT = Float64Array.from(c.fills, f => f[0]);
+  XT = Float64Array.from(c.index || [], x => x[0]);
   ST = Float64Array.from(c.score, s => s[0]); MT = Float64Array.from(c.marks, m => m[0]);
   const st = saved();
   S.limit = !LOCK || st.revealed_at ? c.end_ms : c.moment_ms;
@@ -232,7 +233,15 @@ function init(c) {
 }
 
 // ---------- the user's orders: the list, and the alert when the playhead reaches one ----------
+function indexAt(t) {
+  // an up/down market: the price it settles on, against its target, from the last whole second
+  const i = C.index ? bis(XT, t - 1000) : -1;
+  if (i < 0) return "";
+  const p = C.index[i][1] / 100, d = p - C.target, money = v => v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return "$" + money(p) + (C.target == null ? "" : ", " + money(Math.abs(d)) + (d >= 0 ? " above" : " below") + " the target");
+}
 function orderScore(o) {
+  if (C.index) return indexAt(o[0]);
   // the score in force at the order, from the side it traded (BUY_LONG / SELL_LONG trade YES)
   const sc = scoreAt(o[0]); if (!sc || !sc[1]) return "";
   return (/_LONG$/.test(o[2]) ? sc[1] : flipLine(sc[1])) + staleNote(sc, o[0]);
@@ -297,7 +306,7 @@ function stepTo(t) {
 }
 function header() {
   const [me, opp] = names();
-  $("title").textContent = me + " vs " + opp + " · " + (C.league || "") + " · " + (C.date || "");
+  $("title").textContent = (C.title || me + " vs " + opp) + " · " + (C.league || "") + " · " + (C.date || "");
   $("entry").textContent = C.entry || "";
 }
 function setSeek() { const k = $("seek"); k.min = C.start_ms; k.max = S.limit; k.value = S.tp; }
@@ -550,7 +559,8 @@ function drawLadder() {
   const t = Math.min(S.tp, S.limit);
   const sc = scoreAt(t), [me, opp] = names();
   let html = "<b>" + hms(t) + "</b> <span class='muted'>(" + rel(t) + " from " + (C.moment_name || "the moment") + ")</span><br>";
-  if (sc) {
+  if (C.index) html += "Index: <b>" + esc(indexAt(t) || "?") + "</b>";
+  else if (sc) {
     const line = S.focusYes ? sc[1] : flipLine(sc[1]);
     const nxt = sc[3] == null ? null : (sc[3] === 1) === S.focusYes ? me : opp;
     html += "Score (" + me + " first): <b>" + (line || "?") + "</b>" + esc(staleNote(sc, t)) + (nxt ? "<br>Serving next: " + nxt : "");

@@ -16,6 +16,10 @@ before the match to its end:
   which the page alerts on when the playhead reaches it and takes a note on) and spans (stretches of the match the
   caller found: hidden until asked for, then shaded only up to the playhead, so watching stays blind to what follows).
 
+An up/down market's case has no score: it carries `index` ([[t, price], ...], the price the market settles on, second by
+second) and `target`, and the page shows that price against the target at the playhead. Its book, fills and silences come
+from its own data folder (charts.pick.root).
+
 The page (charts/replay_page.html, written beside the cases) opens at the moment (or a case's `open` time), replays
 the book at any speed, and saves the user's notes in the browser as they type, with an export to CSV. With `lock`
 (the default, for a blind read of a past entry) everything after the moment stays hidden until the notes are saved;
@@ -38,8 +42,9 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from charts.pick import DATA
+from charts.pick import DATA, root
 from charts.sources import book_spans
+from orderbook import tree
 from orderbook.files import recorder_gaps as silences
 
 LEVELS = 10          # book levels kept per side
@@ -61,7 +66,7 @@ def sz(v: float) -> int:
 def book_messages(slug: str, t0: float, t1: float, data: str = DATA) -> list[list[Any]]:
     """Every book message of `slug` with its time in [t0, t1] (unix s): [time s, bid prices, bid sizes, ask prices,
     ask sizes], best first, packed."""
-    tables = []
+    data, tables = root(slug, data), []
     for path, _, _ in book_spans(data, t0, t1):
         t = pq.read_table(path, columns=["time", "recv", "bid_px", "bid_sz", "ask_px", "ask_sz"],
                           filters=[("slug", "==", slug)])
@@ -84,11 +89,14 @@ def book_messages(slug: str, t0: float, t1: float, data: str = DATA) -> list[lis
     return out
 
 
-def recorder_gaps(t0: float, t1: float) -> list[list[float]]:
+def recorder_gaps(t0: float, t1: float, slug: str = "", data: str = DATA) -> list[list[float]]:
     """The recorder's silences over [t0, t1] (unix s) as [from, to], cut to it: orderbook.files.recorder_gaps, no
     book message in any market for over its GAP_S, inside a file or between files. (Until 2026-12-18 the page drew
     only the stretches no file covered, which missed a laptop sleep inside one file's span: the 20:00 UTC file of
-    2026-12-17 holds arrivals from 18:27 to 20:59 with none from 18:28 to 20:32.)"""
+    2026-12-17 holds arrivals from 18:27 to 20:59 with none from 18:28 to 20:32.) With the slug of an up/down market:
+    the silences of those markets' own recording."""
+    if root(slug, data) != data:
+        return [list(g) for g in tree.silences(os.path.join(root(slug, data), "derived", "ws", "book"), t0, t1)]
     days = pd.date_range(pd.Timestamp(t0, unit="s").normalize(), pd.Timestamp(t1, unit="s")).strftime("%Y-%m-%d")
     g = silences(list(days))
     return cut_gaps(list(zip(g.gap_start, g.gap_end)), t0, t1)
@@ -104,6 +112,7 @@ def fills(slug: str, t0: float, t1: float, data: str = DATA) -> list[list[Any]]:
     taker's intent ("" when not on the websocket)], in the tape's order (fills of one sweep share a time), from the
     business-day files around the span (a business day runs from 17:00 New York the day before). The app's trade
     ticker shows only the websocket's fills (memory: 1 of 1 hidden fills checked showed no tick)."""
+    data = root(slug, data)
     days = {datetime.fromtimestamp(x, timezone.utc).strftime("%Y-%m-%d") for x in np.arange(t0 - 86400, t1 + 2 * 86400, 86400)}
     out = []
     paths = sorted(glob.glob(os.path.join(data, "derived", "fills", "*.parquet")))
@@ -158,12 +167,13 @@ def pack(case: dict[str, Any]) -> dict[str, Any]:
     entry]) and gaps; optionally open (unix s: where the page opens, the moment by default) and orders ([t of the
     first fill, order id, kind, price of the side traded, qty, role, fills, description]) and spans ([from, to, level,
     text]: level 0 tiles the match and is shaded in turn, level 1 is a dashed line where it starts; the text shows
-    under the mouse)."""
+    under the mouse), and index with target (an up/down market's; prices in cents)."""
     t0 = case["t0"]
 
     def ms(x: float) -> int:
         return int(round((x - t0) * 1000))
-    out = {k: v for k, v in case.items() if k not in ("book", "fills", "score", "marks", "gaps", "orders", "open", "spans")}
+    out = {k: v for k, v in case.items() if k not in ("book", "fills", "score", "marks", "gaps", "orders", "open", "spans",
+                                                 "index")}
     out["moment_ms"] = ms(case["moment"])
     out["open_ms"] = ms(case.get("open", case["moment"]))
     out["book"] = [[ms(m[0])] + m[1:] for m in case["book"]]
@@ -173,6 +183,8 @@ def pack(case: dict[str, Any]) -> dict[str, Any]:
     out["orders"] = [[ms(o[0]), o[1], o[2], px(o[3]), sz(o[4])] + list(o[5:]) for o in case.get("orders", [])]
     out["gaps"] = [[ms(a), ms(b)] for a, b in case["gaps"]]
     out["spans"] = [[ms(s[0]), ms(s[1])] + list(s[2:]) for s in case.get("spans", [])]
+    if "index" in case:
+        out["index"] = [[ms(t), int(round(p * 100))] for t, p in case["index"]]
     ends = [x[0] for k in ("book", "fills", "score") for x in out[k]] + [out["moment_ms"], out["open_ms"]]
     out["end_ms"] = max(ends)
     out["start_ms"] = min(ends)

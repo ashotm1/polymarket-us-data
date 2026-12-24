@@ -5,7 +5,11 @@ columns needed here, data/derived/markets_lite.parquet, rebuilt whenever markets
 a slug the candidates are the markets that have minute history (the price-history index: match
 winners); for the websocket source also only matches of the recorded sports that started after the
 recorder did.
+
+The Bitcoin up/down markets (sport "crypto", their length as the league: 5m, 15m, 1h, 1d) come from their own table of
+windows and have their own data folder, data/updown (derive/updown.py): `root` gives the folder a market's data is in.
 """
+import math
 import os
 import random
 from dataclasses import dataclass
@@ -16,6 +20,7 @@ import pyarrow.compute as pc
 import pyarrow.csv as pacsv
 import pyarrow.parquet as pq
 
+from polymarket import updown
 from runtime import ROOT
 
 DATA = os.path.join(ROOT, "data")
@@ -36,6 +41,14 @@ class Market:
     no_name: str
     result_yes: str       # the long side's settled price as listed: "1", "0", a fraction, or ""
     listed: float = 0.0   # when the market was listed, unix seconds (0 if unknown)
+    title: str = ""       # what to call it, where "A vs B" does not do
+    target: float = math.nan   # up/down markets: the price to beat, and the price at the end
+    final: float = math.nan
+
+    @property
+    def window(self) -> bool:
+        """An up/down market: it trades from `start` to `closed` and never outside."""
+        return updown.is_updown(self.slug)
 
 
 def ts(s: str) -> float:
@@ -53,6 +66,41 @@ def market_table(data: str = DATA) -> pa.Table:
     pq.write_table(t, lite + ".tmp")
     os.replace(lite + ".tmp", lite)
     return t
+
+
+def root(slug: str, data: str = DATA) -> str:
+    """The folder holding this market's raw/ and derived/ data."""
+    return os.path.join(data, "updown") if updown.is_updown(slug) else data
+
+
+def of_window(w: updown.Window, target: float = math.nan, final: float = math.nan, result: float = math.nan) -> Market:
+    return Market(w.slug, updown.CATEGORY, w.horizon, w.start, w.end, "Up", "Down",
+                  "" if math.isnan(result) else f"{result:g}", title=w.title, target=target, final=final)
+
+
+def windows(league: str | None = None, date: str | None = None, slug: str | None = None, data: str = DATA,
+            rng: random.Random | None = None) -> list[Market]:
+    """The up/down windows that fit (league: the length, date: the start in UTC), shuffled. One given by its slug is
+    found before it is settled too, then without its prices."""
+    path = os.path.join(data, "updown", "derived", "windows.parquet")
+    cols = ["slug", "horizon", "start", "target", "final", "result_yes"]
+    t = pq.read_table(path, columns=cols).to_pandas() if os.path.exists(path) else None
+    if slug:
+        w = updown.parse(slug)
+        if w is None:
+            return []
+        if t is None or not (t.slug == slug).any():
+            return [of_window(w)]
+        t = t[t.slug == slug]
+    if t is None:
+        return []
+    if league:
+        t = t[t.horizon == league.strip().lower()]
+    if date:
+        t = t[[datetime.fromtimestamp(s, timezone.utc).strftime("%Y-%m-%d").startswith(date) for s in t.start]]
+    rows = [(w, r.target, r.final, r.result_yes) for r in t.itertuples() if (w := updown.parse(r.slug))]
+    (rng or random).shuffle(rows)
+    return [of_window(*r) for r in rows[:MAX_CANDIDATES]]
 
 
 def with_history(data: str = DATA) -> set[str]:

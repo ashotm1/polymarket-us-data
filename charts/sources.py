@@ -19,6 +19,10 @@ arrivals from 17:27 and the 18:00-22:00 files do not exist). So the files are pi
 built yet) is shown as a gap. Until 2026-11-22 files were picked by name, and a missing name drew as a gap
 even when a later file held those messages.
 
+The up/down markets (charts/pick.py) are recorded in a tree of their own, read the same way, over their window and a
+minute on each side. Before the recorder kept them (2026-12-24) there is no book, only the fills of the exchange's tape
+(`tape`), whose taker side is then unknown. `index` is the price they settle on, second by second.
+
 The minute history always loads whole (listing to settlement); the websocket loads from `pre` hours
 before the start (None: from the listing, or the recorder's first hour).
 """
@@ -32,14 +36,17 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 import numpy as np
+import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from charts.pick import DATA, WS_FROM, Market
+from charts.pick import DATA, WS_FROM, Market, root
 from orderbook import tree
+from polymarket import updown
 
 type Gap = tuple[float, float, str]   # (from, to) unix seconds, label
 GAP_S = 60.0                          # s no file covers before it is drawn as a gap
+EDGE = 60.0                           # s shown on each side of an up/down market's window
 
 
 @dataclass
@@ -58,6 +65,15 @@ class Trades:
     price: np.ndarray             # YES price
     qty: np.ndarray               # contracts
     taker_yes: np.ndarray         # True = the taker bought YES (the long side)
+    known: np.ndarray | None = None   # False = the taker's side is unknown; None = all known
+
+
+@dataclass
+class Index:
+    """The price an up/down market settles on, and the one to beat."""
+    time: np.ndarray              # datetime64[ms], UTC
+    price: np.ndarray
+    target: float
 
 
 def minute_path(m: Market, data: str = DATA) -> str:
@@ -120,9 +136,13 @@ def uncovered(spans: list[tuple[float, float]], t0: float, t1: float) -> list[Ga
 
 def ws(m: Market, hours: float = 6.0, pre: float | None = 1.0, data: str = DATA) -> tuple[Book, Trades]:
     """From `pre` hours before the start (None: from the listing) to the settlement (at most `hours`
-    after the start, and now)."""
-    t0 = m.start - pre * 3600 if pre is not None else max((m.listed or m.start) - 3600, WS_FROM)
-    t1 = min(m.closed + 300 if m.closed > m.start else math.inf, m.start + hours * 3600, time.time())
+    after the start, and now); an up/down market over its window."""
+    data = root(m.slug, data)
+    if m.window:
+        t0, t1 = m.start - EDGE, min(m.closed + EDGE, time.time())
+    else:
+        t0 = m.start - pre * 3600 if pre is not None else max((m.listed or m.start) - 3600, WS_FROM)
+        t1 = min(m.closed + 300 if m.closed > m.start else math.inf, m.start + hours * 3600, time.time())
     books, trades = [], []
     spans = book_spans(data, t0, t1)
     for bpath, _, _ in spans:
@@ -157,3 +177,38 @@ def ws(m: Market, hours: float = 6.0, pre: float | None = 1.0, data: str = DATA)
     else:
         tr = Trades(np.array([], "datetime64[ms]"), np.array([]), np.array([]), np.array([], bool))
     return book, tr
+
+
+def tape(m: Market, data: str = DATA) -> tuple[Book, Trades]:
+    """An up/down window's fills from the exchange's tape (derive/updown.py), without a book."""
+    w = updown.parse(m.slug)
+    if w is None:
+        raise LookupError(f"{m.slug} is not an up/down market")
+    day = datetime.fromtimestamp(updown.at(w.asset, "1d", w.start).end, updown.NEW_YORK).strftime("%Y-%m-%d")
+    path = os.path.join(root(m.slug, data), "derived", "fills", day + ".parquet")
+    t = pq.read_table(path, columns=["t", "price", "qty", "taker"], filters=[("slug", "==", m.slug)]) \
+        if os.path.exists(path) else None
+    if t is None or not t.num_rows:
+        raise LookupError(f"no fills for {m.slug}")
+    taker = t["taker"].to_numpy()
+    none = np.array([])
+    return Book(np.array([], "datetime64[ms]"), none, none), Trades(
+        (t["t"].to_numpy() * 1000).astype("datetime64[ms]"), t["price"].to_numpy().astype(float),
+        t["qty"].to_numpy().astype(float), taker > 0, taker != 0)
+
+
+def index(m: Market, data: str = DATA) -> Index | None:
+    """The price an up/down market settles on over its window, None where its days are not downloaded."""
+    w = updown.parse(m.slug)
+    if w is None:
+        return None
+    t0, t1 = w.start - EDGE, w.end + EDGE
+    days = np.arange(t0 // 86400, t1 // 86400 + 1) * 86400
+    paths = [os.path.join(root(m.slug, data), "derived", "prices", w.asset,
+                          datetime.fromtimestamp(d, timezone.utc).strftime("%Y-%m-%d") + ".parquet") for d in days]
+    parts = [pq.read_table(p, columns=["t", "close"], filters=[("t", ">=", int(t0)), ("t", "<=", int(t1))])
+             for p in paths if os.path.exists(p)]
+    if not any(p.num_rows for p in parts):
+        return None
+    t = pa.concat_tables(parts)
+    return Index((t["t"].to_numpy() * 1000).astype("datetime64[ms]"), t["close"].to_numpy().astype(float), m.target)

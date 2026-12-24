@@ -38,7 +38,7 @@ from datetime import datetime, timedelta, timezone
 from paths import ROOT, data
 
 sys.path.insert(0, ROOT)
-from polymarket import updown  # noqa: E402
+from polymarket import index_price, updown  # noqa: E402
 
 GATEWAY = "https://gateway.polymarket.us"
 HEADERS = {"User-Agent": "polymarket-us-data"}
@@ -48,7 +48,7 @@ INDEX = os.path.join(MARKETS, "index.csv")
 FIRST_5M = datetime(2026, 10, 22, tzinfo=timezone.utc).timestamp()     # no 5m market before this day
 SETTLE = 900          # s after a window's end before its market is asked for
 BATCH = 100           # markets in one request
-HOUR = 3600           # s, and the most candles in one answer
+HOUR = index_price.MOST     # s, and the most candles in one answer
 RPS = 4.0
 _lock = threading.Lock()
 _next = [0.0]
@@ -130,9 +130,8 @@ def fetch_markets(since, rps):
 def fetch_day(asset, day, rps, pool):
     """Save one UTC day of the index's seconds; returns how many seconds it holds."""
     t0 = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
-    jobs = [pool.submit(get, "/v1/asset-prices/history", [
-        ("assets", f"{updown.CATEGORY}:{asset}"), ("from", int(t0) + h * HOUR), ("to", int(t0) + (h + 1) * HOUR - 1),
-        ("bucket", "ASSET_PRICE_BUCKET_1S")], rps) for h in range(24)]
+    jobs = [pool.submit(get, index_price.PATH, index_price.params(asset, t0 + h * HOUR, t0 + (h + 1) * HOUR - 1), rps)
+            for h in range(24)]
     answers = [j.result() for j in jobs]
     seconds = {c["timestamp"] for a in answers for s in a.get("series") or [] for c in s["candles"]}
     folder = os.path.join(PRICES, asset)
