@@ -1,6 +1,6 @@
 """Running programs on a rented Linux server: prepare it, send programs there, bring their data back.
 
-The server holds no git checkout. The laptop sends a role's committed code (`ship`), so the server runs exactly what
+The server holds no git checkout and no provider tokens. The laptop sends a role's committed code (`ship`), so the server runs exactly what
 commits hold, and code goes only where a role needs it. On the server, everything belongs to user `app`:
 
     ~/app/releases/<name>/   one shipped release: code, requirements.txt, STAMP; its `data` links to ~/app/data
@@ -13,13 +13,16 @@ Programs run as systemd user services (`services/`): started at boot, restarted 
 with SIGINT, so a recorder closes its hour files as it does on Ctrl+C. To go back to an earlier release by hand:
 `ln -sfn releases/<name> ~/app/current`, then `systemctl --user restart <services>`.
 
-roles: which code, data files and services each kind of server gets.
+roles: which code, data files and services each kind of server gets; a test checks that a role's code imports nothing
+outside it.
 ssh: how this package runs a command on a server (keys only, short timeouts).
 provision: prepare a new Ubuntu server once (`provision.sh`, run as root).
-ship: send a role's code and data files and switch to them (`activate.sh` does the server's half).
-pull: copy finished hour files, logs and the probes' CSV files back to the laptop.
+ship: send a role's code and data files and switch to them (`activate.sh` does the server's half, and restarts the
+services only when the code hash or a data file changed).
+pull: copy finished hour files, logs and the probes' CSV files back to the laptop, sha256-checked.
+push: send files of data/ to the same paths on the server, sha256-checked; for inputs too big for `ship`.
 monitor: the machine's load once a minute (CPU, steal, memory, disk, network, the recorders' own CPU), run on the
-server as a service.
+server as a service, into data/raw/machine/.
 
 A server is named by an ssh destination, best an alias in ~/.ssh/config (HostName, User app, IdentityFile), so
 addresses and key paths stay out of the repo.

@@ -3,8 +3,11 @@
 Each runs on the server it measures, over one recorded day sent there by deploy.push (the same day everywhere, so
 the machines compare), while the recorders run beside it as they would in use.
 
-sweep: the day's builds (raw hours to Parquet, book tables to the level cache) at a series of worker counts.
-bucket: the same files read from the provider's bucket and from the machine's own disk.
+sweep: the day's builds (raw hours to Parquet, book tables to the level cache) at a series of worker counts, with the
+       lowest MemAvailable (data/bench/sweep.csv).
+bucket: the same files read from the provider's bucket and from the machine's own disk with its page cache dropped
+       (data/bench/bucket.csv).
+Not checked by mypy: it calls untyped builders.
 
 Shipped with the role `bench` (the recorders' code and services, plus what the builds need), and run over ssh in the
 background, since a run outlives the connection:
