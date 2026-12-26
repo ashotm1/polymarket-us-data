@@ -121,3 +121,13 @@ def test_spans_are_packed_and_listed(tmp_path):
     assert replay.pack(case)["spans"] == [[0, 2500, 0, "calm"], [1000, 9000, 1, ""]]
     page = open(replay.write(str(tmp_path), "b", [case, {**case, "id": "c", "spans": []}]), encoding="utf-8").read()
     assert '{"id": "a", "label": "a", "spans": true}' in page and '{"id": "c", "label": "c"}' in page
+
+
+def test_a_story_is_packed_in_ms_and_listed(tmp_path):
+    case = {"id": "a", "t0": START, "moment": START + 1, "book": [], "fills": [], "score": [], "marks": [], "gaps": [],
+            "spans": [[START, START + 2.5, 0, "calm"]], "story": [[START, START + 2.5, "A 50 to 52c", "A won a point."]], "story_title": "The story"}
+    packed = replay.pack(case)
+    assert packed["story"] == [[0, 2500, "A 50 to 52c", "A won a point."]] and packed["story_title"] == "The story"
+    assert "story" not in replay.pack({**case, "story": []})
+    page = open(replay.write(str(tmp_path), "b", [case]), encoding="utf-8").read()
+    assert '{"id": "a", "label": "a", "spans": true, "story": true}' in page

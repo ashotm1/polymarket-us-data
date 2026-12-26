@@ -167,13 +167,14 @@ def pack(case: dict[str, Any]) -> dict[str, Any]:
     entry]) and gaps; optionally open (unix s: where the page opens, the moment by default) and orders ([t of the
     first fill, order id, kind, price of the side traded, qty, role, fills, description]) and spans ([from, to, level,
     text]: level 0 tiles the match and is shaded in turn, level 1 is a dashed line where it starts; the text shows
-    under the mouse), and index with target (an up/down market's; prices in cents)."""
+    under the mouse), and story ([from, to, headline, text]: a line per stretch, listed under the chart with a box for a note once
+    the spans are on; story_title, its heading), and index with target (an up/down market's; prices in cents)."""
     t0 = case["t0"]
 
     def ms(x: float) -> int:
         return int(round((x - t0) * 1000))
     out = {k: v for k, v in case.items() if k not in ("book", "fills", "score", "marks", "gaps", "orders", "open", "spans",
-                                                 "index")}
+                                                 "index", "story")}
     out["moment_ms"] = ms(case["moment"])
     out["open_ms"] = ms(case.get("open", case["moment"]))
     out["book"] = [[ms(m[0])] + m[1:] for m in case["book"]]
@@ -183,6 +184,8 @@ def pack(case: dict[str, Any]) -> dict[str, Any]:
     out["orders"] = [[ms(o[0]), o[1], o[2], px(o[3]), sz(o[4])] + list(o[5:]) for o in case.get("orders", [])]
     out["gaps"] = [[ms(a), ms(b)] for a, b in case["gaps"]]
     out["spans"] = [[ms(s[0]), ms(s[1])] + list(s[2:]) for s in case.get("spans", [])]
+    if case.get("story"):
+        out["story"] = [[ms(x[0]), ms(x[1])] + list(x[2:]) for x in case["story"]]
     if "index" in case:
         out["index"] = [[ms(t), int(round(p * 100))] for t, p in case["index"]]
     ends = [x[0] for k in ("book", "fills", "score") for x in out[k]] + [out["moment_ms"], out["open_ms"]]
@@ -210,6 +213,8 @@ def write(out_dir: str, batch: str, cases: list[dict[str, Any]], form: list[dict
         item = {"id": p["id"], "label": p.get("label", p["id"])}
         if c.get("spans"):
             item["spans"] = True
+        if c.get("story"):
+            item["story"] = True
         if c.get("orders"):         # for the CSV export, which runs over every case without loading their files
             item["orders"] = [[o[1], datetime.fromtimestamp(o[0]).strftime("%Y-%m-%d %H:%M:%S"), o[7]]
                               for o in c["orders"]]

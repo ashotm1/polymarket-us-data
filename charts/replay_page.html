@@ -46,6 +46,17 @@
   #orders tr.buy td.d { color: #f2c94c; }
   #orders tr.flash td { background: rgba(242,201,76,.14); }
   #orders tr.ahead.buy td.d { color: #8c7a3a; }
+  #story { padding: 8px 10px 0; }
+  #story .lines { max-height: 38vh; overflow: auto; }
+  #story table { border-collapse: collapse; width: 100%; }
+  #story td { padding: 4px 6px; border-bottom: 1px solid #22262c; vertical-align: top; }
+  #story td.when { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  #story td.head { white-space: nowrap; color: #f2c94c; font-variant-numeric: tabular-nums; }
+  #story td.note { width: 28%; }
+  #story input.snote { width: 100%; background: #1b1e23; border: 1px solid #3a3f48; border-radius: 4px; padding: 2px 4px; }
+  #story tr.ahead { display: none; }
+  #story.whole tr.ahead { display: table-row; }
+  #story.whole tr.ahead td:not(.note) { color: #6f7680; }
   #notebar { display: flex; gap: 8px; align-items: center; padding: 0 10px 10px; }
   #saved { color: #7fbf7f; }
   .muted { color: #7d838d; }
@@ -104,6 +115,7 @@
 </div>
 <div id="status"></div>
 <div id="orders"></div>
+<div id="story" style="display:none"></div>
 <div id="notes"></div>
 <div id="notebar">
   <button id="stampBtn" title="Write the playhead's time into the notes (T)">Stamp time</button>
@@ -180,6 +192,9 @@ function formValues() {
   const on = {};
   document.querySelectorAll("#orders input.onote").forEach(x => { if (x.value) on[x.dataset.id] = x.value; });
   if (C && C.orders.length) o.orders = on;
+  const sn = {};
+  document.querySelectorAll("#story input.snote").forEach(x => { if (x.value) { const l = C.story[+x.dataset.k]; sn[l[0]] = [hms(l[0]), l[2] + " " + l[3], x.value]; } });
+  if (C && C.story.length) o.story = sn;      // a line's note with its time and text, so that an export stands on its own
   return o;
 }
 function fillForm(st) {
@@ -190,6 +205,7 @@ function fillForm(st) {
     } else document.querySelector("#notes [data-key='" + f.key + "']").value = st[f.key] || "";
   }
   document.querySelectorAll("#orders input.onote").forEach(x => x.value = (st.orders || {})[x.dataset.id] || "");
+  document.querySelectorAll("#story input.snote").forEach(x => x.value = ((st.story || {})[C.story[+x.dataset.k][0]] || [])[2] || "");
   $("revealBtn").style.display = LOCK ? "" : "none";
   $("revealBtn").disabled = !st.saved_at || !!st.revealed_at;
   savedLabel(st);
@@ -222,7 +238,7 @@ function loadCase(id) {
 function init(c) {
   C = c; S.focusYes = c.focus_yes; S.play = false; $("playBtn").textContent = "Play";
   C.spans = C.spans || []; $("spansBtn").style.display = C.spans.length ? "" : "none";
-  C.orders = C.orders || []; if (C.open_ms == null) C.open_ms = C.moment_ms;
+  C.story = C.story || []; C.orders = C.orders || []; if (C.open_ms == null) C.open_ms = C.moment_ms;
   BT = Float64Array.from(c.book, m => m[0]); FT = Float64Array.from(c.fills, f => f[0]);
   XT = Float64Array.from(c.index || [], x => x[0]);
   ST = Float64Array.from(c.score, s => s[0]); MT = Float64Array.from(c.marks, m => m[0]);
@@ -230,7 +246,7 @@ function init(c) {
   S.limit = !LOCK || st.revealed_at ? c.end_ms : c.moment_ms;
   if (!c.book.length && !S.full) toggleFull();          // no book was recorded: only the full view has the tape's fills
   S.tp = C.open_ms; setWindow(+$("winSel").value);
-  renderOrders(); fillForm(st); header(); setSeek(); S.dirty = true;
+  renderOrders(); renderStory(); fillForm(st); header(); setSeek(); S.dirty = true;
 }
 
 // ---------- the user's orders: the list, and the alert when the playhead reaches one ----------
@@ -270,6 +286,34 @@ function markPassed() {
   if (n === passed) return;
   passed = n;
   document.querySelectorAll("#orders tr[data-k]").forEach(r => r.classList.toggle("ahead", +r.dataset.k >= n));
+}
+// ---------- the story: one line per stretch, shown with the stretches as the playhead passes each one's end ----------
+let told = -1;
+function renderStory() {
+  told = -1;
+  if (!C.story.length) { $("story").innerHTML = ""; showStory(); return; }
+  let html = "<label class='muted'>" + esc(C.story_title || "What happened, stretch by stretch") + ". <b>go</b> jumps to where it starts. " +
+    "<label><input type='checkbox' id='wholeChk'> the whole match at once</label></label><div class='lines'><table>";
+  C.story.forEach((l, k) => {
+    html += "<tr data-k='" + k + "'><td><button data-go='" + k + "'>go</button></td><td class='when'>" + hms(l[0]) + "<br><span class='muted'>" +
+      Math.round((l[1] - l[0]) / 1000) + " s</span></td><td class='head'>" + esc(l[2]) + "</td><td>" + esc(l[3]) +
+      "</td><td class='note'><input class='snote' data-k='" + k + "' placeholder='wrong, or missing?'></td></tr>";
+  });
+  $("story").innerHTML = html + "</table></div>";
+  $("story").classList.remove("whole");
+  $("wholeChk").onchange = e => $("story").classList.toggle("whole", e.target.checked);
+  showStory(); markTold();
+}
+function showStory() { $("story").style.display = S.spans && C && C.story.length ? "" : "none"; }
+function markTold() {
+  const t = Math.min(S.tp, S.limit);
+  let n = 0; while (n < C.story.length && C.story[n][1] <= t) n++;
+  if (n === told) return;
+  told = n;
+  const rows = document.querySelectorAll("#story tr[data-k]");
+  rows.forEach(r => r.classList.toggle("ahead", +r.dataset.k >= n));
+  const box = document.querySelector("#story .lines"), last = rows[n - 1];
+  if (box && last && !box.contains(document.activeElement)) box.scrollTop = last.offsetTop + last.offsetHeight - box.clientHeight;
 }
 function crossed(a, b) { return b > a ? C.orders.filter(o => o[0] > a && o[0] <= b) : []; }
 let AC = null, toastTimer = null, pingTimer = null;
@@ -630,7 +674,7 @@ function togglePlay() {
 }
 function speedStep(d) { const sel = $("speedSel"); sel.selectedIndex = clamp(sel.selectedIndex + d, 0, sel.options.length - 1); S.speed = +sel.value; S.dirty = true; }
 function toggleFull() { S.full = !S.full; $("viewBtn").classList.toggle("on", S.full); S.dirty = true; }
-function toggleSpans() { if (!C || !C.spans.length) return; S.spans = !S.spans; $("spansBtn").textContent = S.spans ? "Hide regions" : "Show regions"; $("spansBtn").classList.toggle("on", S.spans); S.dirty = true; }
+function toggleSpans() { if (!C || !C.spans.length) return; S.spans = !S.spans; $("spansBtn").textContent = S.spans ? "Hide regions" : "Show regions"; $("spansBtn").classList.toggle("on", S.spans); showStory(); S.dirty = true; }
 let noteBox = null;           // the notes box written in last; the stamp goes there (the first box before that)
 function stamp() {
   if (!C) return;
@@ -657,6 +701,13 @@ $("saveBtn").onclick = () => {
 };
 $("notes").addEventListener("input", scheduleDraft);
 $("orders").addEventListener("input", scheduleDraft);
+$("story").addEventListener("input", scheduleDraft);
+$("story").addEventListener("click", e => {
+  const k = e.target.dataset && e.target.dataset.go;
+  if (k == null) return;
+  S.play = false; $("playBtn").textContent = "Play";
+  setTp(C.story[+k][0]); S.viewEnd = S.tp + 0.08 * S.viewW;
+});
 $("orders").addEventListener("click", e => {
   const k = e.target.dataset && e.target.dataset.go;
   if (k == null) return;
@@ -674,14 +725,17 @@ $("csvBtn").onclick = () => {
   // one row per case, or per order where the case has the user's orders (each order's note beside the case's notes)
   flushDraft();
   const byOrder = CASES.some(c => c.orders && c.orders.length);
-  const cols = ["batch", "id", "label"].concat(byOrder ? ["order_id", "order_time", "order", "order_note"] : [],
+  const byLine = CASES.some(c => c.story);       // and one per noted line of a case's story
+  const cols = ["batch", "id", "label"].concat(byLine ? ["line_time", "line", "line_note"] : [], byOrder ? ["order_id", "order_time", "order", "order_note"] : [],
     FORM.map(f => f.key), ["edited_at", "saved_at", "revealed_at"]);
   const q = v => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
   const lines = [cols.join(",")];
   for (const c of CASES) {
-    const st = saved(c.id), head = [BATCH, c.id, c.label], tail = FORM.map(f => st[f.key]).concat([st.edited_at, st.saved_at, st.revealed_at]);
+    const st = saved(c.id), head = [BATCH, c.id, c.label].concat(byLine ? ["", "", ""] : []), tail = FORM.map(f => st[f.key]).concat([st.edited_at, st.saved_at, st.revealed_at]);
     if (c.orders && c.orders.length) for (const [oid, ot, od] of c.orders) lines.push(head.concat([oid, ot, od, (st.orders || {})[oid]], tail).map(q).join(","));
     else lines.push(head.concat(byOrder ? ["", "", "", ""] : [], tail).map(q).join(","));
+    for (const [k, l] of Object.entries(st.story || {}).sort((a, b) => a[0] - b[0]))
+      lines.push([BATCH, c.id, c.label].concat(l, Array(cols.length - 6).fill("")).map(q).join(","));
   }
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" }));
@@ -734,7 +788,7 @@ function frame(now) {
     $("seek").value = S.tp; S.dirty = true;
   }
   S.last = now;
-  if (S.dirty && C) { draw(); drawLadder(); status(); markPassed(); S.dirty = false; }
+  if (S.dirty && C) { draw(); drawLadder(); status(); markPassed(); markTold(); S.dirty = false; }
   requestAnimationFrame(frame);
 }
 buildForm();
